@@ -20,6 +20,7 @@ public partial class AccountConfigWindow : Window
     private readonly string avatarDirectory;
     private readonly Action<Account> save;
     private readonly ThemePalette palette;
+    private readonly string? profileDirectory;
     private readonly CancellationTokenSource lifetime = new();
     private bool testing;
     private bool detecting;
@@ -27,8 +28,11 @@ public partial class AccountConfigWindow : Window
 
     public bool Saved { get; private set; }
     public bool ProxyChanged { get; private set; }
+    /// <summary>本次打开期间是否成功粘贴导入过 CK（已写入待恢复文件，关窗后由主窗重建会话消费）。</summary>
+    public bool CookiesImported { get; private set; }
 
-    public AccountConfigWindow(Account account, Action<Account> save, string? avatarDirectory = null, ThemePalette? palette = null)
+    public AccountConfigWindow(Account account, Action<Account> save, string? avatarDirectory = null, ThemePalette? palette = null,
+        string? profileDirectory = null)
     {
         original = account.Clone();
         accountId = account.Id;
@@ -36,6 +40,7 @@ public partial class AccountConfigWindow : Window
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MuseLauncher", "Avatars"));
         this.save = save;
         this.palette = palette ?? ThemePalette.Dark;
+        this.profileDirectory = profileDirectory == null ? null : Path.GetFullPath(profileDirectory);
         InitializeComponent();
         ApplyLanguage();
         ApplyTheme();
@@ -67,6 +72,9 @@ public partial class AccountConfigWindow : Window
         HintProxy2.Text = Strings.ConfigProxyHint2;
         LblTags.Text = Strings.ConfigTags;
         HintTags.Text = Strings.ConfigTagsFullHint;
+        LblCk.Text = Strings.ConfigCkLabel;
+        HintCk.Text = Strings.ConfigCkHint;
+        ImportCkBtn.Content = Strings.ConfigCkImportBtn;
         ShortcutBtn.Content = Strings.ConfigShortcutBtn;
         ShortcutBtn.ToolTip = Strings.ConfigShortcutTooltip;
         SaveBtn.Content = Strings.ConfigSave;
@@ -78,20 +86,20 @@ public partial class AccountConfigWindow : Window
         Background = palette.DrawerBg;
         TilePreview.Background = palette.TileBg;
         TileText.Foreground = palette.Accent;
-        foreach (var label in new[] { LblAvatar, LblName, LblProxy, LblTags })
+        foreach (var label in new[] { LblAvatar, LblName, LblProxy, LblTags, LblCk })
             label.Foreground = palette.Foreground;
-        foreach (var hint in new[] { HintAvatar, HintProxy1, HintProxy2, HintTags, TestStatus })
+        foreach (var hint in new[] { HintAvatar, HintProxy1, HintProxy2, HintTags, TestStatus, HintCk, CkStatus })
             hint.Foreground = palette.MutedText;
         ForceProxyCheck.Foreground = palette.SecondaryText;
 
-        foreach (var input in new[] { AvatarInput, NameInput, ProxyInput, TagsInput })
+        foreach (var input in new[] { AvatarInput, NameInput, ProxyInput, TagsInput, CkInput })
         {
             input.Foreground = palette.Foreground;
             input.CaretBrush = palette.Foreground;
             input.Background = palette.InputBg;
             input.BorderBrush = palette.BorderBrush;
         }
-        foreach (var btn in new[] { UploadAvatarBtn, ClearAvatarBtn, DetectBtn, TestBtn, ShortcutBtn, CancelBtn })
+        foreach (var btn in new[] { UploadAvatarBtn, ClearAvatarBtn, DetectBtn, TestBtn, ShortcutBtn, CancelBtn, ImportCkBtn })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
@@ -279,6 +287,51 @@ public partial class AccountConfigWindow : Window
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e) => DialogResult = false;
+
+    /// <summary>
+    /// 粘贴 CK 导入：解析后只写入该账号 profile 目录的 DPAPI 待恢复文件，
+    /// 关窗后主窗重建会话时由 RestoreMuseCookiesAsync 校验写入并验证登录态。
+    /// CK 不落明文文件、不写日志；粘贴框无论成败都在处理后清空。
+    /// </summary>
+    private void OnImportCkClick(object sender, RoutedEventArgs e)
+    {
+        if (profileDirectory == null)
+        {
+            CkStatus.Text = Strings.ConfigCkNoProfile;
+            return;
+        }
+        try
+        {
+            var cookies = CookieHeaderParser.Parse(CkInput.Text);
+            var pending = new CredentialAccount
+            {
+                Name = original.Name,
+                CookiesCaptured = true,
+                Cookies = cookies,
+            };
+            // 已有未消费的待恢复文件时以本次粘贴为准（Write 用 CreateNew，不先删会失败）。
+            if (PendingCredentials.Exists(profileDirectory)) PendingCredentials.Delete(profileDirectory);
+            PendingCredentials.Write(profileDirectory, pending);
+            CookiesImported = true;
+            CkStatus.Text = Strings.F(nameof(Strings.ConfigCkImportedFmt), cookies.Count);
+            Log.I("MuseCk", $"pasted cookies staged id={accountId} count={cookies.Count}");
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidDataException)
+        {
+            // 解析器与归档校验的异常文案都是不含 Cookie 值的固定文案，可直接展示。
+            CkStatus.Text = Strings.ConfigCkFailedPrefix + ex.Message;
+            Log.I("MuseCk", "paste import rejected: " + ex.GetType().Name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            CkStatus.Text = Strings.ConfigCkFailedGeneric;
+            Log.I("MuseCk", "paste import failed: " + ex.GetType().Name);
+        }
+        finally
+        {
+            CkInput.Clear();
+        }
+    }
 
     private async void OnTestClick(object sender, RoutedEventArgs e)
     {
