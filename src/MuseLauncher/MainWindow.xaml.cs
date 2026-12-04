@@ -1540,9 +1540,19 @@ public partial class MainWindow : Window
         if (account == null) return;
         try
         {
-            var window = new AccountConfigWindow(account, updated => store.Update(updated), avatarDirectory, palette) { Owner = this };
+            var window = new AccountConfigWindow(account, updated => store.Update(updated), avatarDirectory, palette,
+                ProfilePath(id)) { Owner = this };
             window.ShowDialog();
             RenderAccounts();
+            if (window.CookiesImported)
+            {
+                // 粘贴的 CK 已写入待恢复文件：重建会话让 CreateWebViewAsync 立即消费并校验，
+                // 再打开该账号验证登录态（恢复失败/过期时已有 Toast 提示重新登录）。
+                var wasCurrent = store.GetCurrentId() == id;
+                await ApplySavedConfigurationAsync(id);
+                if (!wasCurrent && !closing) await SwitchTo(id, animate: true);
+                return;
+            }
             if (!window.Saved || !window.ProxyChanged) return;
             await ApplySavedConfigurationAsync(id);
         }
