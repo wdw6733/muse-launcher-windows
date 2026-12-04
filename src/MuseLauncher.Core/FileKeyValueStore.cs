@@ -121,6 +121,12 @@ public sealed class FileKeyValueStore : IKeyValueStore, IStoreLoadNotice
             }
             File.Move(temporary, path, overwrite: true);
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            // PMO 维护补丁：Windows 上目标不可写时 Move 抛 UnauthorizedAccessException，
+            // 统一包装为 IOException，保持「写失败 = IOException」的既有契约（测试与调用方都按此预期）
+            throw new IOException(ex.Message, ex);
+        }
         finally
         {
             if (File.Exists(temporary)) File.Delete(temporary);
