@@ -279,6 +279,13 @@ public static class Strings
     public static string ConfigSave => T(nameof(ConfigSave));
     public static string ConfigNotSavedPrefix => T(nameof(ConfigNotSavedPrefix));
     public static string ConfigAvatarCleanupWarn => T(nameof(ConfigAvatarCleanupWarn));
+    public static string ConfigCkLabel => T(nameof(ConfigCkLabel));
+    public static string ConfigCkHint => T(nameof(ConfigCkHint));
+    public static string ConfigCkImportBtn => T(nameof(ConfigCkImportBtn));
+    public static string ConfigCkImportedFmt => T(nameof(ConfigCkImportedFmt));
+    public static string ConfigCkNoProfile => T(nameof(ConfigCkNoProfile));
+    public static string ConfigCkFailedPrefix => T(nameof(ConfigCkFailedPrefix));
+    public static string ConfigCkFailedGeneric => T(nameof(ConfigCkFailedGeneric));
 
     // 凭证迁移窗口
     public static string CredTitle => T(nameof(CredTitle));
@@ -587,6 +594,13 @@ public static class Strings
         [nameof(ConfigSave)] = "保存",
         [nameof(ConfigNotSavedPrefix)] = "未保存：",
         [nameof(ConfigAvatarCleanupWarn)] = "（未使用的头像文件暂时无法清理）",
+        [nameof(ConfigCkLabel)] = "CK 登录（粘贴 Cookie）",
+        [nameof(ConfigCkHint)] = "在浏览器里用 Cookie-Editor 导出 muse.ai 的 Cookie 后粘贴到这里，Header String 格式最稳，也支持 JSON 对象 / 数组。导入后关闭窗口会自动打开该账号验证登录状态；CK 只写入该账号的浏览器数据，不保存明文文件。",
+        [nameof(ConfigCkImportBtn)] = "导入 CK",
+        [nameof(ConfigCkImportedFmt)] = "已导入 {0} 条 Cookie，关闭窗口后将打开该账号验证登录状态",
+        [nameof(ConfigCkNoProfile)] = "该账号尚无本地数据目录，无法导入 CK",
+        [nameof(ConfigCkFailedPrefix)] = "导入失败：",
+        [nameof(ConfigCkFailedGeneric)] = "导入失败，请检查 CK 内容后重试",
 
         [nameof(CredTitle)] = "凭证导入 / 导出",
         [nameof(CredHeading)] = "把账号搬到另一台电脑",
@@ -893,6 +907,13 @@ public static class Strings
         [nameof(ConfigSave)] = "Save",
         [nameof(ConfigNotSavedPrefix)] = "Not saved: ",
         [nameof(ConfigAvatarCleanupWarn)] = " (unused avatar file could not be cleaned up right now)",
+        [nameof(ConfigCkLabel)] = "Cookie (CK) Sign-in",
+        [nameof(ConfigCkHint)] = "Export muse.ai cookies with Cookie-Editor in your browser and paste them here. The Header String format is most reliable; JSON object / array also work. After importing, closing this window opens the account to verify sign-in. Cookies are written only into this account's browser data — no plaintext file is kept.",
+        [nameof(ConfigCkImportBtn)] = "Import Cookies",
+        [nameof(ConfigCkImportedFmt)] = "Imported {0} cookies. The account will open and verify sign-in when this window closes.",
+        [nameof(ConfigCkNoProfile)] = "This account has no local data directory yet, so cookies cannot be imported",
+        [nameof(ConfigCkFailedPrefix)] = "Import failed: ",
+        [nameof(ConfigCkFailedGeneric)] = "Import failed. Check the pasted cookies and try again",
 
         [nameof(CredTitle)] = "Credential Import / Export",
         [nameof(CredHeading)] = "Move accounts to another PC",
