@@ -103,6 +103,19 @@
         <TextBlock x:Name="HintTags" Text="用逗号分隔，如：电商, 主力, 测试（用于侧栏搜索过滤，每个最多 8 个字符）"
                    Foreground="#8A9099" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
 
+        <!-- CK 粘贴登录 -->
+        <TextBlock x:Name="LblCk" Text="CK 登录（粘贴 Cookie）" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
+        <TextBox x:Name="CkInput" Style="{StaticResource FieldInput}" Margin="0,8,0,0" Height="62"
+                 AcceptsReturn="True" TextWrapping="NoWrap" VerticalContentAlignment="Top"
+                 HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
+        <TextBlock x:Name="HintCk" Text="在浏览器里用 Cookie-Editor 导出 muse.ai 的 Cookie 后粘贴到这里，Header String 格式最稳，也支持 JSON 对象 / 数组。导入后关闭窗口会自动打开该账号验证登录状态；CK 只写入该账号的浏览器数据，不保存明文文件。"
+                   Foreground="#8A9099" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
+        <DockPanel Margin="0,8,0,0" LastChildFill="False">
+            <Button x:Name="ImportCkBtn" Content="导入 CK" Style="{StaticResource SmallBtn}" Click="OnImportCkClick"/>
+            <TextBlock x:Name="CkStatus" DockPanel.Dock="Right" Foreground="#8A9099" FontSize="11.5"
+                       VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="290" TextAlignment="Right"/>
+        </DockPanel>
+
         <!-- 操作 -->
         <DockPanel Margin="0,18,0,0" LastChildFill="False">
             <Button x:Name="ShortcutBtn" Content="创建桌面快捷方式" Style="{StaticResource SmallBtn}"
