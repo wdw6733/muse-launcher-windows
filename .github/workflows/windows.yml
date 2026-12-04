@@ -1,0 +1,22 @@
+name: Build Windows
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/**', 'MuseLauncher.sln', '.github/workflows/windows.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Core regression tests
+        run: dotnet test tests/MuseLauncher.Core.Tests -c Release
+      - name: Publish win-x64 self-contained
+        run: dotnet publish src/MuseLauncher -c Release -r win-x64 --self-contained true -o publish/release-win-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muse-launcher-windows
+          path: publish/release-win-x64
