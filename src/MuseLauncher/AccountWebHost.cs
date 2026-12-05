@@ -459,6 +459,47 @@ public sealed class AccountWebHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 检测页面里的待确认请求（侧边栏徽标用）。返回 null 表示本轮无法判定
+    /// （未初始化 / 已挂起 / 不在 muse 页面 / 脚本异常），调用方应保留旧状态不清徽标。
+    /// </summary>
+    public async Task<IReadOnlyList<PendingRequest>?> DetectPendingRequestsAsync()
+    {
+        if (disposing || IsSuspended || Control.CoreWebView2 == null) return null;
+        if (!MuseUrlHelper.IsMusePage(CurrentUrl)) return null;
+        try
+        {
+            var raw = await Control.CoreWebView2.ExecuteScriptAsync(PendingRequestDetector.BuildDetectScript());
+            return PendingRequestDetector.TryParseDetectResult(raw, out var requests) ? requests : null;
+        }
+        catch (Exception ex)
+        {
+            Log.I("MusePending", $"detect failed id={AccountId} type={ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 在页面里点击某个待确认请求的选项（按检测时打的 DOM 标记 + 文本双重校验）。
+    /// 返回 false 表示标记已失效（页面重渲染），调用方应重新检测刷新，不要盲点。
+    /// </summary>
+    public async Task<bool> ClickPendingOptionAsync(PendingRequest request, PendingRequestOption option)
+    {
+        if (disposing || IsSuspended || Control.CoreWebView2 == null) return false;
+        if (!MuseUrlHelper.IsMusePage(CurrentUrl)) return false;
+        try
+        {
+            var raw = await Control.CoreWebView2.ExecuteScriptAsync(
+                PendingRequestDetector.BuildClickScript(request.Id, option.Id, option.Text));
+            return PendingRequestDetector.ParseClickResult(raw);
+        }
+        catch (Exception ex)
+        {
+            Log.I("MusePending", $"click failed id={AccountId} type={ex.GetType().Name}");
+            return false;
+        }
+    }
+
     public async Task<bool> TrySuspendAsync()
     {
         if (disposing || IsSuspended || IsBusyInBackground || Control.CoreWebView2 == null) return false;

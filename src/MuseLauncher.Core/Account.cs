@@ -20,8 +20,20 @@ public class Account
     /// <summary>自定义图片头像（可为应用数据 avatars 目录文件名，或本地图片完整路径；空表示使用文字头像）</summary>
     public string AvatarImage { get; set; } = "";
 
-    /// <summary>代理地址，空 = 跟随系统网络</summary>
+    /// <summary>
+    /// 旧版单代理地址（兼容保留）。双地址字段都为空时，解析时代理按 host 归类回落到此值；
+    /// 保存双地址配置时此字段同步为镜像值（家里优先），供旧版本与凭证归档读取。
+    /// </summary>
     public string Proxy { get; set; } = "";
+
+    /// <summary>家里代理地址（双地址），空 = 未配置</summary>
+    public string ProxyHome { get; set; } = "";
+
+    /// <summary>外面代理地址（双地址），空 = 未配置</summary>
+    public string ProxyOutside { get; set; } = "";
+
+    /// <summary>双地址选择模式，默认 Auto（家里优先、探测不通自动回落外面）</summary>
+    public ProxyMode ProxyMode { get; set; } = ProxyMode.Auto;
 
     /// <summary>取消浏览器的本机地址代理绕过；不是系统级防直连。</summary>
     public bool ForceProxy { get; set; }
@@ -37,6 +49,9 @@ public class Account
         Avatar = Avatar,
         AvatarImage = AvatarImage,
         Proxy = Proxy,
+        ProxyHome = ProxyHome,
+        ProxyOutside = ProxyOutside,
+        ProxyMode = ProxyMode,
         ForceProxy = ForceProxy,
         Tags = new List<string>(Tags),
         Logged = Logged,

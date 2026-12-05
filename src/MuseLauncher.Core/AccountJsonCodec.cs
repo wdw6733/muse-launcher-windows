@@ -25,7 +25,10 @@ public static class AccountJsonCodec
                 ["name"] = account.Name,
                 ["avatar"] = account.Avatar,
                 ["avatarImage"] = account.AvatarImage,
-                ["proxy"] = account.Proxy,
+                ["proxy"] = LegacyMirror(account),
+                ["proxyHome"] = account.ProxyHome,
+                ["proxyOutside"] = account.ProxyOutside,
+                ["proxyMode"] = ModeToJson(account.ProxyMode),
                 ["forceProxy"] = account.ForceProxy,
                 ["tags"] = account.Tags,
             };
@@ -35,6 +38,26 @@ public static class AccountJsonCodec
         }
         return JsonSerializer.Serialize(output, WriteOptions);
     }
+
+    /// <summary>旧单代理字段的镜像值：家里优先，其次外面，最后回落字段本身，保证旧版本/归档可读。</summary>
+    private static string LegacyMirror(Account account)
+        => account.ProxyHome.Length > 0 ? account.ProxyHome
+            : account.ProxyOutside.Length > 0 ? account.ProxyOutside
+            : account.Proxy;
+
+    private static string ModeToJson(ProxyMode mode) => mode switch
+    {
+        ProxyMode.Home => "home",
+        ProxyMode.Outside => "outside",
+        _ => "auto",
+    };
+
+    private static ProxyMode ParseMode(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "home" => ProxyMode.Home,
+        "outside" => ProxyMode.Outside,
+        _ => ProxyMode.Auto,
+    };
 
     public static List<Account>? FromJsonOrNull(string? raw) => FromJsonOrNull(raw, out _);
 
@@ -68,6 +91,19 @@ public static class AccountJsonCodec
                         account.AvatarImage = (avatarImage.GetString() ?? "").Trim();
                     if (item.TryGetProperty("proxy", out var proxy) && proxy.ValueKind == JsonValueKind.String)
                         account.Proxy = proxy.GetString() ?? "";
+                    var hasHome = item.TryGetProperty("proxyHome", out var home) && home.ValueKind == JsonValueKind.String;
+                    var hasOutside = item.TryGetProperty("proxyOutside", out var outside) && outside.ValueKind == JsonValueKind.String;
+                    if (hasHome) account.ProxyHome = home.GetString() ?? "";
+                    if (hasOutside) account.ProxyOutside = outside.GetString() ?? "";
+                    if (item.TryGetProperty("proxyMode", out var mode) && mode.ValueKind == JsonValueKind.String)
+                        account.ProxyMode = ParseMode(mode.GetString());
+                    if (!hasHome && !hasOutside)
+                    {
+                        // 旧版本只有单代理字段：按 host 归类迁移到双地址槽位（私有地址→家里，其余→外面）。
+                        var (migratedHome, migratedOutside) = ProxyResolver.ClassifyLegacy(account.Proxy);
+                        account.ProxyHome = migratedHome;
+                        account.ProxyOutside = migratedOutside;
+                    }
                     if (item.TryGetProperty("forceProxy", out var force) && force.ValueKind == JsonValueKind.True)
                         account.ForceProxy = true;
                     if (item.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array)

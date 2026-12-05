@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Net.NetworkInformation;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -39,6 +40,18 @@ public partial class MainWindow : Window
     private readonly CancellationTokenSource lifetime = new();
     private readonly HashSet<long> changingAccounts = new();
     private readonly Dictionary<long, int> recoveryAttempts = new();
+    /// <summary>每账号最近一次双地址解析结果（生效地址 + 来源），供列表徽标与更新检查复用。</summary>
+    private readonly Dictionary<long, ResolvedProxy> effectiveProxies = new();
+    private CancellationTokenSource? networkDebounce;
+    /// <summary>每账号当前检测到的待确认请求（侧边栏徽标与浮层的数据源）。</summary>
+    private readonly Dictionary<long, IReadOnlyList<PendingRequest>> pendingRequests = new();
+    /// <summary>窄条头像上的待确认角标（RenderAccounts 重建时同步重建登记）。</summary>
+    private readonly Dictionary<long, (Border Badge, TextBlock Text)> railPendingBadges = new();
+    /// <summary>展开行上的待确认药丸按钮（RenderAccounts 重建时同步重建登记）。</summary>
+    private readonly Dictionary<long, Button> drawerPendingBadges = new();
+    private readonly DispatcherTimer pendingPollTimer;
+    private bool pendingPollRunning;
+    private long pendingPopupAccountId = -1;
     private readonly string profilesRoot;
     private readonly string avatarDirectory;
     private readonly string startUrl;
@@ -105,8 +118,13 @@ public partial class MainWindow : Window
         idleSuspendTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
         idleSuspendTimer.Tick += async (_, _) => await SuspendIdleBackgroundSessionsAsync();
         idleSuspendTimer.Start();
+        pendingPollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(PendingRequestDetector.PollIntervalSeconds) };
+        pendingPollTimer.Tick += async (_, _) => await PollPendingRequestsAsync();
+        pendingPollTimer.Start();
 
         Closing += OnClosing;
+        // 网络变化（换 WiFi、插拔网线、VPN 开关）时重新解析当前账号的双地址代理。
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         Activated += (_, _) => ProbeNonAliveSoon();
         Deactivated += (_, _) => { toastTimer.Stop(); ToastPopup.IsOpen = false; };
         Loaded += async (_, _) =>
@@ -350,6 +368,9 @@ public partial class MainWindow : Window
 
         ToastBorder.Background = palette.ToastBg;
         ToastBorder.BorderBrush = palette.ToastBorder;
+        PendingPopupBorder.Background = palette.ToastBg;
+        PendingPopupBorder.BorderBrush = palette.ToastBorder;
+        PendingPopupTitle.Foreground = palette.Foreground;
     }
 
     private void UpdateGlobalSettingsBadge()
@@ -734,8 +755,58 @@ public partial class MainWindow : Window
     private string? GetActiveAccountProxy()
     {
         var current = store.FindById(store.GetCurrentId());
-        if (!string.IsNullOrWhiteSpace(current?.Proxy)) return current.Proxy;
-        return store.All().FirstOrDefault(a => !string.IsNullOrWhiteSpace(a.Proxy))?.Proxy;
+        if (current != null)
+        {
+            // 优先用最近一次真实解析结果；尚无解析记录时用静态选择（Auto 按家里优先猜测）。
+            if (effectiveProxies.TryGetValue(current.Id, out var resolved) && resolved.Address.Length > 0)
+                return resolved.Address;
+            var picked = ProxyResolver.ResolveStatic(current);
+            if (picked.Address.Length > 0) return picked.Address;
+        }
+        foreach (var account in store.All())
+        {
+            var picked = ProxyResolver.ResolveStatic(account);
+            if (picked.Address.Length > 0) return picked.Address;
+        }
+        return null;
+    }
+
+    // ---------- 网络变化时重新解析双地址代理 ----------
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    {
+        if (closing) return;
+        // 该事件会连发多次，防抖 1 秒后只重新解析一次。
+        networkDebounce?.Cancel();
+        networkDebounce?.Dispose();
+        var debounce = networkDebounce = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        _ = ReResolveAfterNetworkChangeAsync(debounce.Token);
+    }
+
+    private async Task ReResolveAfterNetworkChangeAsync(CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), token);
+            await Dispatcher.InvokeAsync(async () =>
+            {
+                if (closing || credentialTransferBusy) return;
+                var id = store.GetCurrentId();
+                if (id <= 0) return;
+                var account = store.FindById(id);
+                if (account == null) return;
+                if (!effectiveProxies.TryGetValue(id, out var previous)) return;
+                var resolved = await ProxyResolver.ResolveAsync(account, token);
+                if (closing) return;
+                effectiveProxies[id] = resolved;
+                RenderAccounts();
+                // 生效地址变了才重建会话，避免网络抖动时无谓重启浏览器。
+                if (resolved.Address != previous.Address)
+                    await ApplySavedConfigurationAsync(id);
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.I("MuseProxy", "network re-resolve failed: " + ex.GetType().Name); }
     }
 
     private async Task AutoCheckUpdateSoonAsync()
@@ -1080,8 +1151,11 @@ public partial class MainWindow : Window
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(transition.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            // 打开账号时重新解析双地址代理（Auto 会探测家里是否可达）。
+            var resolved = await ProxyResolver.ResolveAsync(account, timeout.Token);
+            effectiveProxies[id] = resolved;
             var host = await sessions.ActivateAsync(id,
-                new BrowserSessionConfiguration(account.Proxy, account.ForceProxy, ProfilePath(id)), timeout.Token);
+                new BrowserSessionConfiguration(resolved.Address, account.ForceProxy, ProfilePath(id), resolved.Source), timeout.Token);
             if (!viewState.Matches(id, version) || closing || credentialTransferBusy) return;
             if (host == null)
             {
@@ -1102,6 +1176,7 @@ public partial class MainWindow : Window
             _ = host.ApplyAutoApproveLevelAsync(autoApproveLevel);
             _ = host.ApplyTaskBoardAsync(taskBoardEnabled);
             viewState.BindHost(id, version);
+            RenderAccounts(); // 刷新列表上的生效代理来源徽标（家里/外面）
             viewState.SetError(id, version, null);
             RefreshVisibleState();
             if (!host.HasNavigated) host.Navigate(startUrl);
@@ -1143,7 +1218,7 @@ public partial class MainWindow : Window
         try
         {
             var previous = store.FindById(store.GetCurrentId());
-            var account = store.AddDefault(previous?.Proxy, previous?.ForceProxy == true);
+            var account = store.AddInheriting(previous);
             editId = confirmDelId = -1;
             await SwitchTo(account.Id, animate: true);
             Toast(string.Format(Strings.ToastCreatedFmt, account.Name));
@@ -1185,6 +1260,9 @@ public partial class MainWindow : Window
             await sessions.InvalidateAsync(id);
             // 落盘成功后才删目录，保存失败不会留下“账号仍在、登录数据已删”的状态。
             store.Remove(id);
+            effectiveProxies.Remove(id);
+            pendingRequests.Remove(id);
+            if (pendingPopupAccountId == id) PendingPopup.IsOpen = false;
             AvatarStore.DeleteImage(existing.AvatarImage);
             taskBoard.RemoveByAccount(id);
             recoveryAttempts.Remove(id);
@@ -1237,6 +1315,142 @@ public partial class MainWindow : Window
         if (editId < 0 && confirmDelId < 0) RenderAccounts();
     }
 
+    // ---------- 侧边栏待确认请求（轮询检测 + 徽标 + 浮层确认） ----------
+
+    private void ApplyPendingBadge(long id)
+    {
+        var count = pendingRequests.TryGetValue(id, out var list) ? list.Count : 0;
+        if (railPendingBadges.TryGetValue(id, out var rail))
+        {
+            rail.Text.Text = count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture);
+            rail.Badge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (drawerPendingBadges.TryGetValue(id, out var pill))
+        {
+            pill.Content = Strings.F(nameof(Strings.PendingBadgeFmt), count);
+            pill.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private async Task PollPendingRequestsAsync()
+    {
+        if (closing || credentialTransferBusy || pendingPollRunning) return;
+        pendingPollRunning = true;
+        try
+        {
+            var snapshot = sessions.Snapshot();
+            // 会话已被淘汰/删除的账号：清掉残留状态与徽标。
+            foreach (var staleId in pendingRequests.Keys.Where(k => !snapshot.ContainsKey(k)).ToList())
+            {
+                pendingRequests.Remove(staleId);
+                ApplyPendingBadge(staleId);
+            }
+            foreach (var (id, host) in snapshot)
+            {
+                if (closing) return;
+                // 未登录的账号页面上没有待确认请求，且登录页按钮容易误报，直接跳过。
+                if (store.FindById(id) is not { Logged: true }) continue;
+                var found = await host.DetectPendingRequestsAsync();
+                if (found == null) continue; // 本轮无法判定（挂起/非 muse 页/脚本异常）：保留旧状态
+                var changed = !PendingRequestDetector.SetsEqual(pendingRequests.GetValueOrDefault(id), found);
+                if (found.Count == 0) pendingRequests.Remove(id);
+                else pendingRequests[id] = found;
+                if (changed)
+                {
+                    ApplyPendingBadge(id);
+                    if (pendingPopupAccountId == id && PendingPopup.IsOpen) PopulatePendingPopup(id);
+                }
+            }
+        }
+        catch (Exception ex) { Log.I("MusePending", "poll failed: " + ex.GetType().Name); }
+        finally { pendingPollRunning = false; }
+    }
+
+    private void OpenPendingPopup(long accountId, FrameworkElement anchor)
+    {
+        if (closing) return;
+        if (!pendingRequests.TryGetValue(accountId, out var list) || list.Count == 0) return;
+        pendingPopupAccountId = accountId;
+        PendingPopup.PlacementTarget = anchor;
+        PopulatePendingPopup(accountId);
+        PendingPopup.IsOpen = true;
+    }
+
+    private void PopulatePendingPopup(long accountId)
+    {
+        PendingPopupList.Children.Clear();
+        var account = store.FindById(accountId);
+        PendingPopupTitle.Text = (account?.Name ?? "") + " · " + Strings.PendingPopupTitle;
+        if (!pendingRequests.TryGetValue(accountId, out var list) || list.Count == 0)
+        {
+            PendingPopupList.Children.Add(new TextBlock
+            {
+                Text = Strings.PendingEmpty,
+                Foreground = palette.MutedText,
+                FontSize = 12,
+                Margin = new Thickness(0, 2, 0, 2),
+            });
+            return;
+        }
+        var first = true;
+        foreach (var request in list)
+        {
+            var question = string.IsNullOrEmpty(request.Question) ? Strings.PendingQuestionFallback : request.Question;
+            PendingPopupList.Children.Add(new TextBlock
+            {
+                Text = question,
+                Foreground = palette.Foreground,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, first ? 0 : 10, 0, 6),
+            });
+            first = false;
+            foreach (var option in request.Options)
+            {
+                var capturedRequest = request;
+                var capturedOption = option;
+                var button = new Button
+                {
+                    Content = option.Text,
+                    FontSize = 12.5,
+                    Foreground = palette.Foreground,
+                    Background = palette.ButtonBg,
+                    Padding = new Thickness(12, 7, 12, 7),
+                    Margin = new Thickness(0, 0, 0, 5),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    Template = (ControlTemplate)Resources["PillTemplate"],
+                    Cursor = Cursors.Hand,
+                };
+                button.Click += async (_, e) =>
+                {
+                    e.Handled = true;
+                    await ConfirmPendingOptionAsync(accountId, capturedRequest, capturedOption);
+                };
+                PendingPopupList.Children.Add(button);
+            }
+        }
+    }
+
+    private async Task ConfirmPendingOptionAsync(long accountId, PendingRequest request, PendingRequestOption option)
+    {
+        PendingPopup.IsOpen = false;
+        if (closing) return;
+        if (!sessions.Snapshot().TryGetValue(accountId, out var host)) return;
+        var ok = await host.ClickPendingOptionAsync(request, option);
+        Toast(ok ? Strings.PendingConfirmed : Strings.PendingConfirmFailed);
+        // 给页面一点时间处理点击并重渲染，再复检该账号刷新徽标（点没点中都以复检结果为准）。
+        try { await Task.Delay(600, lifetime.Token); }
+        catch (OperationCanceledException) { return; }
+        if (closing) return;
+        var found = await host.DetectPendingRequestsAsync();
+        if (found == null) return;
+        if (found.Count == 0) pendingRequests.Remove(accountId);
+        else pendingRequests[accountId] = found;
+        ApplyPendingBadge(accountId);
+    }
+
     private async void ProbeNonAliveSoon()
     {
         if (closing || credentialTransferBusy || sessions == null) return;
@@ -1270,6 +1484,10 @@ public partial class MainWindow : Window
         if (closing) return;
         closing = true;
         idleSuspendTimer.Stop();
+        pendingPollTimer.Stop();
+        PendingPopup.IsOpen = false;
+        NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        networkDebounce?.Cancel();
         lifetime.Cancel();
         transition?.Cancel();
         viewState.Close();
@@ -1301,6 +1519,8 @@ public partial class MainWindow : Window
     private void RenderAccounts()
     {
         if (store == null || closing || draggingAccountId != null) return;
+        railPendingBadges.Clear();
+        drawerPendingBadges.Clear();
         RailAvatars.Children.Clear();
         AccountList.Children.Clear();
         var query = SearchInput.Text.Trim();
@@ -1365,6 +1585,35 @@ public partial class MainWindow : Window
             BorderBrush = palette.RailBg,
             BorderThickness = new Thickness(1.8),
         });
+        // 待确认角标：头像右上角琥珀色计数，有待确认请求时才出现（轮询结果驱动）。
+        var pendingText = new TextBlock
+        {
+            Text = "0",
+            FontSize = 9.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var pendingBadge = new Border
+        {
+            Background = ReviewAmberBrush,
+            CornerRadius = new CornerRadius(8),
+            MinWidth = 16,
+            Height = 16,
+            Padding = new Thickness(4, 0, 4, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, -2, -2, 0),
+            Visibility = Visibility.Collapsed,
+            Cursor = Cursors.Hand,
+            ToolTip = Strings.CdPendingRequests,
+            Child = pendingText,
+        };
+        pendingBadge.MouseLeftButtonUp += (_, e) => { e.Handled = true; OpenPendingPopup(account.Id, pendingBadge); };
+        avatarHost.Children.Add(pendingBadge);
+        railPendingBadges[account.Id] = (pendingBadge, pendingText);
+        ApplyPendingBadge(account.Id);
         container.Children.Add(avatarHost);
         container.MouseLeftButtonUp += async (_, e) => { e.Handled = true; await SwitchTo(account.Id, animate: true); };
         container.ContextMenu = MakeAccountContextMenu(account);
@@ -1432,6 +1681,25 @@ public partial class MainWindow : Window
             input.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
             return row;
         }
+        // 待确认药丸：有待确认请求时出现在行右侧最外端，点开浮层直接确认，不用切进该账号。
+        var pendingPill = new Button
+        {
+            FontSize = 11,
+            FontWeight = FontWeights.Bold,
+            Foreground = Brushes.White,
+            Padding = new Thickness(9, 4, 9, 4),
+            Margin = new Thickness(5, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = ReviewPillBrush,
+            Template = (ControlTemplate)Resources["PillTemplate"],
+            ToolTip = Strings.CdPendingRequests,
+            Visibility = Visibility.Collapsed,
+        };
+        DockPanel.SetDock(pendingPill, Dock.Right);
+        pendingPill.Click += (_, e) => { e.Handled = true; OpenPendingPopup(account.Id, pendingPill); };
+        dock.Children.Add(pendingPill);
+        drawerPendingBadges[account.Id] = pendingPill;
+        ApplyPendingBadge(account.Id);
         dock.Children.Add(MakeIconBtn("\uE74D", Strings.CdDelete, () => { confirmDelId = account.Id; editId = -1; RenderAccounts(); }));
         dock.Children.Add(MakeIconBtn("\uE70F", Strings.CdRename, () => { editId = account.Id; confirmDelId = -1; RenderAccounts(); }));
         dock.Children.Add(MakeIconBtn("\uE713", Strings.CdConfig, () => _ = OpenConfigAsync(account.Id)));
@@ -1454,6 +1722,12 @@ public partial class MainWindow : Window
         };
         status.Inlines.Add(new System.Windows.Documents.Run("● ") { Foreground = account.Logged ? palette.StatusLogged : palette.StatusOffline });
         status.Inlines.Add(account.Logged ? Strings.StatusLogged : Strings.StatusNotLogged);
+        // 生效代理来源徽标：已打开过的账号用真实解析结果，未打开的仅在模式固定时可确定。
+        var proxySource = ProxySource.None;
+        if (effectiveProxies.TryGetValue(account.Id, out var effective)) proxySource = effective.Source;
+        else if (account.ProxyMode != ProxyMode.Auto) proxySource = ProxyResolver.ResolveStatic(account).Source;
+        if (proxySource != ProxySource.None)
+            status.Inlines.Add(" · " + (proxySource == ProxySource.Home ? Strings.ProxyBadgeHome : Strings.ProxyBadgeOutside));
         info.Children.Add(status);
         dock.Children.Add(info);
         AttachAccountOrderHandlers(row, account);

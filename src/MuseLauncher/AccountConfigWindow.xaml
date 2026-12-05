@@ -78,15 +78,27 @@
         <TextBlock x:Name="LblName" Text="名称" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
         <TextBox x:Name="NameInput" Style="{StaticResource FieldInput}" MaxLength="16" Margin="0,8,0,0"/>
 
-        <!-- 代理 -->
+        <!-- 代理（双地址：家里 / 外面 + 模式） -->
         <TextBlock x:Name="LblProxy" Text="代理" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
-        <TextBox x:Name="ProxyInput" Style="{StaticResource FieldInput}" Margin="0,8,0,0"/>
-        <DockPanel Margin="0,8,0,0" LastChildFill="False">
+        <TextBlock x:Name="LblProxyHome" Text="家里代理" FontSize="12" Foreground="#C3C8D0" Margin="0,10,0,0"/>
+        <TextBox x:Name="ProxyHomeInput" Style="{StaticResource FieldInput}" Margin="0,6,0,0"/>
+        <DockPanel Margin="0,6,0,0" LastChildFill="False">
             <Button x:Name="DetectBtn" Content="探测" Style="{StaticResource SmallBtn}" Click="OnDetectClick"/>
-            <Button x:Name="TestBtn" Content="测活" Style="{StaticResource SmallBtn}" Margin="8,0,0,0" Click="OnTestClick"/>
+            <Button x:Name="TestHomeBtn" Content="测活" Style="{StaticResource SmallBtn}" Margin="8,0,0,0" Click="OnTestHomeClick"/>
+        </DockPanel>
+        <TextBlock x:Name="LblProxyOutside" Text="外面代理" FontSize="12" Foreground="#C3C8D0" Margin="0,12,0,0"/>
+        <TextBox x:Name="ProxyOutsideInput" Style="{StaticResource FieldInput}" Margin="0,6,0,0"/>
+        <DockPanel Margin="0,6,0,0" LastChildFill="False">
+            <Button x:Name="TestOutsideBtn" Content="测活" Style="{StaticResource SmallBtn}" Click="OnTestOutsideClick"/>
             <TextBlock x:Name="TestStatus" DockPanel.Dock="Right" Foreground="#8A9099" FontSize="11.5"
                        VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="270" TextAlignment="Right"/>
         </DockPanel>
+        <TextBlock x:Name="LblProxyMode" Text="代理模式" FontSize="12" Foreground="#C3C8D0" Margin="0,12,0,0"/>
+        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+            <RadioButton x:Name="ModeAutoRadio" Content="自动（家里优先）" GroupName="ProxyMode" Foreground="#C3C8D0" FontSize="12"/>
+            <RadioButton x:Name="ModeHomeRadio" Content="只用家里" GroupName="ProxyMode" Foreground="#C3C8D0" FontSize="12" Margin="14,0,0,0"/>
+            <RadioButton x:Name="ModeOutsideRadio" Content="只用外面" GroupName="ProxyMode" Foreground="#C3C8D0" FontSize="12" Margin="14,0,0,0"/>
+        </StackPanel>
 
         <!-- 绕过控制仅约束浏览器的代理规则，不是系统级防直连 -->
         <CheckBox x:Name="ForceProxyCheck" Content="取消浏览器本机地址的代理绕过（不是 VPN 防泄漏）"

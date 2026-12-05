@@ -35,6 +35,13 @@ public partial class AccountConfigWindow : Window
         string? profileDirectory = null)
     {
         original = account.Clone();
+        // 旧账号只有单代理时先按 host 归类填入双地址槽位，输入与保存比较都以归一化后为准。
+        if (original.ProxyHome.Length == 0 && original.ProxyOutside.Length == 0)
+        {
+            var (legacyHome, legacyOutside) = ProxyResolver.ClassifyLegacy(original.Proxy);
+            original.ProxyHome = legacyHome;
+            original.ProxyOutside = legacyOutside;
+        }
         accountId = account.Id;
         this.avatarDirectory = Path.GetFullPath(avatarDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MuseLauncher", "Avatars"));
@@ -48,7 +55,11 @@ public partial class AccountConfigWindow : Window
         AvatarInput.Text = account.Avatar;
         LoadAvatarImage(account.AvatarImage);
         NameInput.Text = account.Name;
-        ProxyInput.Text = account.Proxy;
+        ProxyHomeInput.Text = original.ProxyHome;
+        ProxyOutsideInput.Text = original.ProxyOutside;
+        ModeAutoRadio.IsChecked = original.ProxyMode == ProxyMode.Auto;
+        ModeHomeRadio.IsChecked = original.ProxyMode == ProxyMode.Home;
+        ModeOutsideRadio.IsChecked = original.ProxyMode == ProxyMode.Outside;
         ForceProxyCheck.IsChecked = account.ForceProxy;
         TagsInput.Text = string.Join(", ", account.Tags);
         UpdateTile();
@@ -65,8 +76,15 @@ public partial class AccountConfigWindow : Window
         HintAvatar.Text = Strings.ConfigAvatarHint;
         LblName.Text = Strings.ConfigName;
         LblProxy.Text = Strings.ConfigProxy;
+        LblProxyHome.Text = Strings.ConfigProxyHome;
+        LblProxyOutside.Text = Strings.ConfigProxyOutside;
+        LblProxyMode.Text = Strings.ConfigProxyMode;
+        ModeAutoRadio.Content = Strings.ConfigProxyModeAuto;
+        ModeHomeRadio.Content = Strings.ConfigProxyModeHome;
+        ModeOutsideRadio.Content = Strings.ConfigProxyModeOutside;
         DetectBtn.Content = Strings.ConfigProxyDetect;
-        TestBtn.Content = Strings.ConfigProxyTest;
+        TestHomeBtn.Content = Strings.ConfigProxyTest;
+        TestOutsideBtn.Content = Strings.ConfigProxyTest;
         ForceProxyCheck.Content = Strings.ConfigProxyForceCheck;
         HintProxy1.Text = Strings.ConfigProxyHint;
         HintProxy2.Text = Strings.ConfigProxyHint2;
@@ -88,18 +106,22 @@ public partial class AccountConfigWindow : Window
         TileText.Foreground = palette.Accent;
         foreach (var label in new[] { LblAvatar, LblName, LblProxy, LblTags, LblCk })
             label.Foreground = palette.Foreground;
+        foreach (var label in new[] { LblProxyHome, LblProxyOutside, LblProxyMode })
+            label.Foreground = palette.SecondaryText;
+        foreach (var radio in new[] { ModeAutoRadio, ModeHomeRadio, ModeOutsideRadio })
+            radio.Foreground = palette.SecondaryText;
         foreach (var hint in new[] { HintAvatar, HintProxy1, HintProxy2, HintTags, TestStatus, HintCk, CkStatus })
             hint.Foreground = palette.MutedText;
         ForceProxyCheck.Foreground = palette.SecondaryText;
 
-        foreach (var input in new[] { AvatarInput, NameInput, ProxyInput, TagsInput, CkInput })
+        foreach (var input in new[] { AvatarInput, NameInput, ProxyHomeInput, ProxyOutsideInput, TagsInput, CkInput })
         {
             input.Foreground = palette.Foreground;
             input.CaretBrush = palette.Foreground;
             input.Background = palette.InputBg;
             input.BorderBrush = palette.BorderBrush;
         }
-        foreach (var btn in new[] { UploadAvatarBtn, ClearAvatarBtn, DetectBtn, TestBtn, ShortcutBtn, CancelBtn, ImportCkBtn })
+        foreach (var btn in new[] { UploadAvatarBtn, ClearAvatarBtn, DetectBtn, TestHomeBtn, TestOutsideBtn, ShortcutBtn, CancelBtn, ImportCkBtn })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
@@ -250,16 +272,23 @@ public partial class AccountConfigWindow : Window
             draft.Avatar = string.IsNullOrEmpty(avatar) ? "m" : avatar;
             var name = LimitText(NameInput.Text.Trim(), 16);
             if (!string.IsNullOrEmpty(name)) draft.Name = name;
-            draft.Proxy = ProxyInput.Text.Trim();
+            draft.ProxyHome = ProxyHomeInput.Text.Trim();
+            draft.ProxyOutside = ProxyOutsideInput.Text.Trim();
+            draft.ProxyMode = ModeHomeRadio.IsChecked == true ? ProxyMode.Home
+                : ModeOutsideRadio.IsChecked == true ? ProxyMode.Outside : ProxyMode.Auto;
             draft.ForceProxy = ForceProxyCheck.IsChecked == true;
-            var configuration = ProxyConfiguration.Parse(draft.Proxy);
-            if (draft.ForceProxy && configuration == null)
+            _ = ProxyConfiguration.Parse(draft.ProxyHome);
+            _ = ProxyConfiguration.Parse(draft.ProxyOutside);
+            if (draft.ForceProxy && ProxyResolver.ResolveStatic(draft).Address.Length == 0)
                 throw new FormatException(Strings.ConfigProxyForceRequiresAddr);
+            // 旧单代理字段同步为镜像值（家里优先），供旧版本与凭证归档读取。
+            draft.Proxy = draft.ProxyHome.Length > 0 ? draft.ProxyHome : draft.ProxyOutside;
             draft.Tags = TagsInput.Text.Split(',', '，').Select(t => LimitText(t.Trim(), 8))
                 .Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
             // 账密与用户名中的 country/session 同样属于生效配置，不能只比较网关地址。
-            ProxyChanged = draft.Proxy != original.Proxy || draft.ForceProxy != original.ForceProxy;
+            ProxyChanged = draft.ProxyHome != original.ProxyHome || draft.ProxyOutside != original.ProxyOutside
+                || draft.ProxyMode != original.ProxyMode || draft.ForceProxy != original.ForceProxy;
             draft.AvatarImage = StoreAvatarImage(out createdAvatar);
             save(draft);
 
@@ -333,18 +362,22 @@ public partial class AccountConfigWindow : Window
         }
     }
 
-    private async void OnTestClick(object sender, RoutedEventArgs e)
+    private async void OnTestHomeClick(object sender, RoutedEventArgs e) => await TestProxyAsync(ProxyHomeInput, TestHomeBtn);
+
+    private async void OnTestOutsideClick(object sender, RoutedEventArgs e) => await TestProxyAsync(ProxyOutsideInput, TestOutsideBtn);
+
+    private async Task TestProxyAsync(System.Windows.Controls.TextBox input, System.Windows.Controls.Button button)
     {
         if (testing) return;
         testing = true;
-        TestBtn.IsEnabled = false;
+        button.IsEnabled = false;
         TestStatus.Text = Strings.ConfigProxyTesting;
         var started = System.Diagnostics.Stopwatch.StartNew();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         timeout.CancelAfter(TestTimeout);
         try
         {
-            var proxy = ProxyConfiguration.Parse(ProxyInput.Text.Trim())
+            var proxy = ProxyConfiguration.Parse(input.Text.Trim())
                 ?? throw new FormatException(Strings.ConfigProxyEmpty);
             // 与浏览器走完全相同的桥接/认证路径，SOCKS 测活不再只检查 TCP 端口。
             await using var bridge = await LoopbackProxyBridge.StartAsync(proxy, timeout.Token);
@@ -377,7 +410,7 @@ public partial class AccountConfigWindow : Window
         finally
         {
             testing = false;
-            if (!lifetime.IsCancellationRequested) TestBtn.IsEnabled = true;
+            if (!lifetime.IsCancellationRequested) button.IsEnabled = true;
         }
     }
 
@@ -393,7 +426,7 @@ public partial class AccountConfigWindow : Window
             if (lifetime.IsCancellationRequested) return;
             if (port > 0)
             {
-                ProxyInput.Text = ProxyUtil.ProxyUrlForPort(port);
+                ProxyHomeInput.Text = ProxyUtil.ProxyUrlForPort(port);
                 TestStatus.Text = string.Format(Strings.ConfigProxyDetectFound, port);
             }
             else TestStatus.Text = Strings.ConfigProxyDetectNone;

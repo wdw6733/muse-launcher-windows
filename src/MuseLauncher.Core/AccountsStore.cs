@@ -112,6 +112,19 @@ public sealed class AccountsStore
         }
     }
 
+    /// <summary>新建账号并继承来源账号的完整代理配置（双地址 + 模式 + 强制走代理）。</summary>
+    public Account AddInheriting(Account? source)
+    {
+        if (source == null) return AddDefault();
+        var added = AddDefault(source.Proxy, source.ForceProxy);
+        var draft = added.Clone();
+        draft.ProxyHome = source.ProxyHome;
+        draft.ProxyOutside = source.ProxyOutside;
+        draft.ProxyMode = source.ProxyMode;
+        Update(draft);
+        return FindById(added.Id) ?? draft;
+    }
+
     public IReadOnlyList<Account> AppendImported(IReadOnlyList<Account> drafts, Action<IReadOnlyList<Account>>? prepare = null)
     {
         ArgumentNullException.ThrowIfNull(drafts);
@@ -137,6 +150,9 @@ public sealed class AccountsStore
                     Avatar = draft.Avatar,
                     AvatarImage = draft.AvatarImage,
                     Proxy = draft.Proxy,
+                    ProxyHome = draft.ProxyHome,
+                    ProxyOutside = draft.ProxyOutside,
+                    ProxyMode = draft.ProxyMode,
                     ForceProxy = draft.ForceProxy,
                     Tags = new List<string>(draft.Tags),
                     Logged = false,
