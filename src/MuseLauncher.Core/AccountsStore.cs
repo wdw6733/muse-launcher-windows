@@ -363,8 +363,8 @@ public sealed class AccountsStore
 
     // ---------- NAS 账号同步设置 ----------
 
-    /// <summary>同步基地址默认值：NAS 局域网地址优先，NetBird 地址兜底（同一台 NAS 的两个入口）。</summary>
-    public const string DefaultSyncAddresses = "http://192.168.124.251:39281, http://10.99.59.196:39281";
+    /// <summary>同步基地址默认值：空——不预置任何服务器地址，全新安装时由用户在设置里填自己的 NAS 地址；本地已保存过地址的用户继续用已存值。</summary>
+    public const string DefaultSyncAddresses = "";
 
     public bool IsSyncEnabled() { lock (gate) return prefs.GetBoolean("syncEnabled", false); }
     public void SetSyncEnabled(bool value) { lock (gate) prefs.PutBoolean("syncEnabled", value); }

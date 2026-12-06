@@ -8,7 +8,7 @@ namespace MuseLauncher;
 
 /// <summary>
 /// NAS 同步传输（普通 HTTP PUT/GET，WebDAV 风格）。
-/// 基地址按配置顺序逐个尝试，第一个能连通的即为本轮端点（两个默认地址是同一台 NAS 的局域网/NetBird 入口）。
+/// 基地址按配置顺序逐个尝试，第一个能连通的即为本轮端点（用户可在设置里填同一台 NAS 的多个入口）。
 /// Basic Auth：用户名固定 muse，密码 = 同步口令。
 /// </summary>
 internal sealed class SyncHttpClient : IDisposable
