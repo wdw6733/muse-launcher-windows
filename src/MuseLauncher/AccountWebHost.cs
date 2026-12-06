@@ -560,6 +560,73 @@ public sealed class AccountWebHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 读取本账号的额度文案：在与本账号同一浏览器环境（同 profile / Cookie / 代理桥）里开一个
+    /// 屏幕外不可见的 WebView2，打开 muse.ai 后按 UsageQuotaProbe 的步进脚本点开「设置 → 用量」，
+    /// 回传用量区 innerText 供 UsageQuota 解析。全程不触碰用户可见页；任何失败返回 null，
+    /// 调用方保留旧值不清占位。只能在 UI 线程调用（窗口与 WebView2 的线程亲和）。
+    /// </summary>
+    public async Task<string?> FetchUsageTextAsync(CancellationToken cancellationToken = default)
+    {
+        if (disposing || environment == null || Control.CoreWebView2 == null) return null;
+        Window? window = null;
+        WebView2? probe = null;
+        try
+        {
+            probe = new WebView2 { DefaultBackgroundColor = ThemePalette.For(isDarkTheme).WebViewBgColor };
+            window = new Window
+            {
+                Content = probe,
+                Width = 1024,
+                Height = 768,
+                Left = -32000,
+                Top = -32000,
+                WindowStyle = WindowStyle.None,
+                ResizeMode = ResizeMode.NoResize,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+            };
+            window.Show();
+            await probe.EnsureCoreWebView2Async(environment);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var navDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnNavCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+                => navDone.TrySetResult(e.IsSuccess);
+            probe.CoreWebView2.NavigationCompleted += OnNavCompleted;
+            try
+            {
+                probe.CoreWebView2.Navigate(StartUrl);
+                await navDone.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            finally { probe.CoreWebView2.NavigationCompleted -= OnNavCompleted; }
+
+            var deadline = Environment.TickCount64 + UsageQuotaProbe.MaxWaitMs;
+            while (Environment.TickCount64 < deadline)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (disposing) return null;
+                var raw = await probe.CoreWebView2.ExecuteScriptAsync(UsageQuotaProbe.BuildStepScript());
+                if (UsageQuotaProbe.TryParseStepResult(raw, out var step) && step.State == UsageProbeState.Ready)
+                    return step.Text;
+                await Task.Delay(UsageQuotaProbe.PollIntervalMs, cancellationToken);
+            }
+            Log.I("MuseUsage", $"fetch timeout id={AccountId}");
+            return null;
+        }
+        catch (OperationCanceledException) { return null; }
+        catch (Exception ex)
+        {
+            Log.I("MuseUsage", $"fetch failed id={AccountId} type={ex.GetType().Name}");
+            return null;
+        }
+        finally
+        {
+            try { window?.Close(); } catch { }
+            try { probe?.Dispose(); } catch { }
+        }
+    }
+
     public async Task<bool> TrySuspendAsync()
     {
         if (disposing || IsSuspended || IsBusyInBackground || Control.CoreWebView2 == null) return false;

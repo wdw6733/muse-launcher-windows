@@ -50,6 +50,28 @@ public partial class MainWindow : Window
     private readonly Dictionary<long, (Border Badge, TextBlock Text)> railPendingBadges = new();
     /// <summary>展开行上的待确认药丸按钮（RenderAccounts 重建时同步重建登记）。</summary>
     private readonly Dictionary<long, Button> drawerPendingBadges = new();
+    /// <summary>每账号额度快照缓存（含 30 分钟刷新节流，失败保留旧值）。</summary>
+    private readonly UsageQuotaCache usageCache = new();
+    /// <summary>展开行上的双额度进度条控件（RenderAccounts 重建时同步重建登记）。</summary>
+    private readonly Dictionary<long, UsageBarRefs> usageBars = new();
+    /// <summary>正在读取额度的账号（防同一账号并发开两个隐藏读取页）。</summary>
+    private readonly HashSet<long> usageRefreshing = new();
+    private readonly DispatcherTimer usageTimer;
+    private bool usageSweepRunning;
+    private static readonly SolidColorBrush UsageDangerBrush = CreateFrozenBrush(0xFF, 0x4D, 0x4F);
+
+    /// <summary>一行账号的双额度条控件组：两条轨道网格 + 填充 + 百分比文本。</summary>
+    private sealed class UsageBarRefs
+    {
+        public required StackPanel Panel;
+        public required Grid WeeklyTrack;
+        public required Border WeeklyFill;
+        public required TextBlock WeeklyPct;
+        public required Grid TopupTrack;
+        public required Border TopupFill;
+        public required TextBlock TopupPct;
+    }
+
     private readonly DispatcherTimer pendingPollTimer;
     private bool pendingPollRunning;
     private long pendingPopupAccountId = -1;
@@ -136,6 +158,9 @@ public partial class MainWindow : Window
         pendingPollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(PendingRequestDetector.PollIntervalSeconds) };
         pendingPollTimer.Tick += async (_, _) => await PollPendingRequestsAsync();
         pendingPollTimer.Start();
+        usageTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+        usageTimer.Tick += async (_, _) => await RefreshStaleUsageAsync();
+        usageTimer.Start();
 
         Closing += OnClosing;
         // 网络变化（换 WiFi、插拔网线、VPN 开关）时重新解析当前账号的双地址代理。
@@ -1258,6 +1283,7 @@ public partial class MainWindow : Window
             RefreshVisibleState();
         }
         _ = ProbeAliveAsync(host);
+        if (success) _ = RefreshStaleUsageAsync();
     }
 
     private async void OnRendererFailed(AccountWebHost host)
@@ -1432,6 +1458,7 @@ public partial class MainWindow : Window
             sync.TriggerBackground();
             effectiveProxies.Remove(id);
             pendingRequests.Remove(id);
+            usageCache.Remove(id);
             if (pendingPopupAccountId == id) PendingPopup.IsOpen = false;
             AvatarStore.DeleteImage(existing.AvatarImage);
             BackgroundStore.DeleteImage(existing.BackgroundImage);
@@ -1692,6 +1719,7 @@ public partial class MainWindow : Window
         if (store == null || closing || draggingAccountId != null) return;
         railPendingBadges.Clear();
         drawerPendingBadges.Clear();
+        usageBars.Clear();
         RailAvatars.Children.Clear();
         AccountList.Children.Clear();
         var query = SearchInput.Text.Trim();
@@ -1800,8 +1828,8 @@ public partial class MainWindow : Window
             BorderBrush = active ? palette.Accent : Brushes.Transparent,
             BorderThickness = new Thickness(active ? 1.5 : 1),
             CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(10, 9, 10, 9),
-            Margin = new Thickness(0, 0, 0, 5),
+            Padding = new Thickness(10, 7, 10, 8),
+            Margin = new Thickness(0, 0, 0, 4),
             Cursor = Cursors.Hand,
         };
         row.ContextMenu = MakeAccountContextMenu(account);
@@ -1888,7 +1916,7 @@ public partial class MainWindow : Window
         {
             Foreground = palette.MutedText,
             FontSize = 11.5,
-            Margin = new Thickness(0, 3, 0, 0),
+            Margin = new Thickness(0, 2, 0, 0),
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         status.Inlines.Add(new System.Windows.Documents.Run("● ") { Foreground = account.Logged ? palette.StatusLogged : palette.StatusOffline });
@@ -1900,6 +1928,7 @@ public partial class MainWindow : Window
         if (proxySource != ProxySource.None)
             status.Inlines.Add(" · " + (proxySource == ProxySource.Home ? Strings.ProxyBadgeHome : Strings.ProxyBadgeOutside));
         info.Children.Add(status);
+        info.Children.Add(BuildUsageBars(account.Id));
         dock.Children.Add(info);
         AttachAccountOrderHandlers(row, account);
         row.MouseLeftButtonUp += async (_, e) =>
@@ -1916,6 +1945,169 @@ public partial class MainWindow : Window
             await SwitchTo(account.Id, animate: true);
         };
         return row;
+    }
+
+    // ---------- 账号行双额度细进度条（周额度 / 永久额度） ----------
+
+    /// <summary>构建账号行底部的双额度条并登记控件引用，随后按缓存快照刷新一次显示。</summary>
+    private FrameworkElement BuildUsageBars(long accountId)
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var weeklyRow = MakeUsageBarRow(Strings.UsageWeeklyShort, out var weeklyTrack, out var weeklyFill, out var weeklyPct);
+        var topupRow = MakeUsageBarRow(Strings.UsageTopupShort, out var topupTrack, out var topupFill, out var topupPct);
+        panel.Children.Add(weeklyRow);
+        panel.Children.Add(topupRow);
+        usageBars[accountId] = new UsageBarRefs
+        {
+            Panel = panel,
+            WeeklyTrack = weeklyTrack,
+            WeeklyFill = weeklyFill,
+            WeeklyPct = weeklyPct,
+            TopupTrack = topupTrack,
+            TopupFill = topupFill,
+            TopupPct = topupPct,
+        };
+        ApplyUsageBars(accountId);
+        return panel;
+    }
+
+    /// <summary>一条细额度行：短标签 + 3px 轨道（星形列宽按百分比分配） + 右侧小字百分比。</summary>
+    private Grid MakeUsageBarRow(string label, out Grid track, out Border fill, out TextBlock pct)
+    {
+        var row = new Grid { Margin = new Thickness(0, 1, 0, 1) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var labelBlock = new TextBlock
+        {
+            Text = label,
+            FontSize = 9,
+            Foreground = palette.MutedText,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(labelBlock, 0);
+        row.Children.Add(labelBlock);
+
+        track = new Grid();
+        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0, GridUnitType.Star) });
+        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100, GridUnitType.Star) });
+        fill = new Border { CornerRadius = new CornerRadius(1.5), Background = palette.BorderBrush };
+        Grid.SetColumn(fill, 0);
+        track.Children.Add(fill);
+        var trackBorder = new Border
+        {
+            Height = 3,
+            CornerRadius = new CornerRadius(1.5),
+            Background = palette.BorderBrush,
+            Margin = new Thickness(5, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = track,
+        };
+        Grid.SetColumn(trackBorder, 1);
+        row.Children.Add(trackBorder);
+
+        pct = new TextBlock
+        {
+            Text = "—",
+            FontSize = 9.5,
+            Foreground = palette.MutedText,
+            MinWidth = 30,
+            TextAlignment = TextAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(pct, 2);
+        row.Children.Add(pct);
+        return row;
+    }
+
+    /// <summary>按缓存快照刷新某账号的双条（无数据 = 空条 + 「—」占位，不弹窗不报错）。</summary>
+    private void ApplyUsageBars(long accountId)
+    {
+        if (!usageBars.TryGetValue(accountId, out var refs)) return;
+        var snapshot = usageCache.Get(accountId);
+        ApplyUsageBar(refs.WeeklyTrack, refs.WeeklyFill, refs.WeeklyPct, snapshot?.WeeklyUsedPct);
+        ApplyUsageBar(refs.TopupTrack, refs.TopupFill, refs.TopupPct, snapshot?.TopupUsedPct);
+        refs.Panel.ToolTip = BuildUsageToolTip(snapshot);
+    }
+
+    private void ApplyUsageBar(Grid track, Border fill, TextBlock pct, double? usedPct)
+    {
+        var value = usedPct ?? 0;
+        track.ColumnDefinitions[0].Width = new GridLength(value, GridUnitType.Star);
+        track.ColumnDefinitions[1].Width = new GridLength(100 - value, GridUnitType.Star);
+        var band = UsageQuota.BandOf(usedPct);
+        fill.Background = band switch
+        {
+            UsageBand.Warn => ReviewAmberBrush,
+            UsageBand.Danger => UsageDangerBrush,
+            UsageBand.Normal => palette.Accent,
+            _ => palette.BorderBrush,
+        };
+        pct.Text = usedPct is { } p ? $"{Math.Round(p)}%" : "—";
+        pct.Foreground = band is UsageBand.Warn or UsageBand.Danger ? fill.Background : palette.MutedText;
+    }
+
+    private static string BuildUsageToolTip(UsageQuotaSnapshot? snapshot)
+    {
+        if (snapshot == null) return Strings.UsageTipUnknown;
+        var weekly = snapshot.WeeklyUsedPct is { } w ? $"{Math.Round(w)}%" : "—";
+        var topup = snapshot.TopupUsedPct is { } t ? $"{Math.Round(t)}%" : "—";
+        var text = Strings.F(nameof(Strings.UsageWeeklyTipFmt), weekly)
+            + " · " + Strings.F(nameof(Strings.UsageTopupTipFmt), topup);
+        if (!string.IsNullOrWhiteSpace(snapshot.TopupLeftLabel)) text += " · " + snapshot.TopupLeftLabel;
+        if (!string.IsNullOrWhiteSpace(snapshot.Plan))
+            text += "\n" + Strings.F(nameof(Strings.UsagePlanTipFmt), snapshot.Plan);
+        return text;
+    }
+
+    /// <summary>
+    /// 额度刷新总入口（启动/导航完成/每分钟定时器共用）：只读已创建 host 且已登录的账号，
+    /// 每账号 30 分钟最多读一次（UsageQuotaCache 节流）；挂起中的 host 跳过，等其恢复后再读。
+    /// </summary>
+    private async Task RefreshStaleUsageAsync()
+    {
+        if (closing || credentialTransferBusy || usageSweepRunning) return;
+        usageSweepRunning = true;
+        try
+        {
+            foreach (var (id, host) in sessions.Snapshot())
+            {
+                if (closing) return;
+                if (store.FindById(id) is not { Logged: true }) continue;
+                if (host.IsDisposed || host.IsSuspended) continue;
+                if (!usageCache.ShouldRefresh(id, DateTimeOffset.Now)) continue;
+                await RefreshUsageAsync(id, host);
+            }
+        }
+        catch (Exception ex) { Log.I("MuseUsage", "sweep failed: " + ex.GetType().Name); }
+        finally { usageSweepRunning = false; }
+    }
+
+    private async Task RefreshUsageAsync(long accountId, AccountWebHost host)
+    {
+        if (!usageRefreshing.Add(accountId)) return;
+        try
+        {
+            var text = await host.FetchUsageTextAsync(lifetime.Token);
+            var now = DateTimeOffset.Now;
+            if (text != null && UsageQuota.TryParsePageText(text, now, out var snapshot))
+            {
+                usageCache.RecordSuccess(accountId, snapshot);
+                ApplyUsageBars(accountId);
+            }
+            else
+            {
+                // 读不到（未登录/页面改版/超时）：静默保留旧值，仅记节流时间。
+                usageCache.RecordFailure(accountId, now);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.I("MuseUsage", $"refresh failed id={accountId} type={ex.GetType().Name}");
+            usageCache.RecordFailure(accountId, DateTimeOffset.Now);
+        }
+        finally { usageRefreshing.Remove(accountId); }
     }
 
     private ContextMenu MakeAccountContextMenu(Account account)
