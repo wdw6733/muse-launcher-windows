@@ -84,5 +84,19 @@ internal sealed class SyncHttpClient : IDisposable
         ActiveBase = baseAddress;
     }
 
+    /// <summary>DELETE 一个文件（远端头像清理用）。404 视为已不存在、同样成功；认证失败抛 HttpRequestException。</summary>
+    public async Task DeleteAsync(string path)
+    {
+        var baseAddress = ActiveBase ?? bases.FirstOrDefault()
+            ?? throw new HttpRequestException("未配置同步地址");
+        using var cts = new CancellationTokenSource(PerRequestTimeout);
+        using var response = await http.DeleteAsync(baseAddress + path, cts.Token);
+        if (response.StatusCode == HttpStatusCode.NotFound) return;
+        if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+            throw new HttpRequestException("NAS 认证失败（同步口令不正确）");
+        response.EnsureSuccessStatusCode();
+        ActiveBase = baseAddress;
+    }
+
     public void Dispose() => http.Dispose();
 }

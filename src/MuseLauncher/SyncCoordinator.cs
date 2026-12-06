@@ -10,7 +10,8 @@ public sealed record SyncRunResult(bool Success, string Message);
 /// <summary>
 /// NAS 账号同步编排（应用层薄封装；编解码/合并纯逻辑在 Core）。
 /// 一轮：导出各账号 CK（仅已创建 host 的账号读得到）→ 组本地载荷 → 拉远端 → 解密 → 合并
-/// → 应用到本地（导入新账号/字段/CK/背景、删除墓碑账号、传背景图）→ 上传合并结果 → 回写本地状态。
+/// → 应用到本地（导入新账号/字段/CK/背景/头像、删除墓碑账号、传背景图/头像图、清远端头像文件）
+/// → 上传合并结果 → 回写本地状态。
 /// 失败只记状态（store 的 syncLastError），不弹窗；手动同步由调用方按返回值反馈。
 /// </summary>
 internal sealed class SyncCoordinator
@@ -138,10 +139,11 @@ internal sealed class SyncCoordinator
             account.UpdatedAt = clone.UpdatedAt;
         }
 
-        // ---- 1. CK 导出 + 背景指纹（组本地载荷） ----
+        // ---- 1. CK 导出 + 背景/头像指纹（组本地载荷） ----
         var hosts = sessionsSnapshot();
         var localRecords = new Dictionary<string, SyncAccountRecord>(StringComparer.Ordinal);
         var localBgBytes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var localAvatarBytes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var account in accounts)
         {
             var ck = state.KnownCk.GetValueOrDefault(account.SyncId, "");
@@ -160,6 +162,11 @@ internal sealed class SyncCoordinator
             var knownSha = state.KnownBgSha.GetValueOrDefault(account.SyncId, "");
             var bgAt = bgSha == knownSha ? state.KnownBgUpdatedAt.GetValueOrDefault(account.SyncId, 0) : now;
             if (bgBytes != null) localBgBytes[account.SyncId] = bgBytes;
+            var avatarBytes = AvatarStore.TryReadBytes(account.AvatarImage);
+            var avatarSha = avatarBytes == null ? "" : Sha256Hex(avatarBytes);
+            var knownAvatarSha = state.KnownAvatarSha.GetValueOrDefault(account.SyncId, "");
+            var avatarAt = avatarSha == knownAvatarSha ? state.KnownAvatarUpdatedAt.GetValueOrDefault(account.SyncId, 0) : now;
+            if (avatarBytes != null) localAvatarBytes[account.SyncId] = avatarBytes;
             localRecords[account.SyncId] = new SyncAccountRecord
             {
                 Id = account.SyncId,
@@ -172,6 +179,9 @@ internal sealed class SyncCoordinator
                 HasBackground = bgBytes != null,
                 BgSha256 = bgSha,
                 BgUpdatedAt = bgAt,
+                HasAvatar = avatarBytes != null,
+                AvatarSha256 = avatarSha,
+                AvatarUpdatedAt = avatarAt,
                 Ck = ck,
                 CkUpdatedAt = ckAt,
                 UpdatedAt = account.UpdatedAt,
@@ -184,6 +194,7 @@ internal sealed class SyncCoordinator
         var knownIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in state.KnownCk.Keys) knownIds.Add(id);
         foreach (var id in state.KnownBgSha.Keys) knownIds.Add(id);
+        foreach (var id in state.KnownAvatarSha.Keys) knownIds.Add(id);
         foreach (var id in tombstones.Keys) knownIds.Add(id);
         foreach (var id in knownIds)
         {
@@ -194,6 +205,8 @@ internal sealed class SyncCoordinator
                 Ck = state.KnownCk.GetValueOrDefault(id, ""),
                 BgSha256 = state.KnownBgSha.GetValueOrDefault(id, ""),
                 BgUpdatedAt = state.KnownBgUpdatedAt.GetValueOrDefault(id, 0),
+                AvatarSha256 = state.KnownAvatarSha.GetValueOrDefault(id, ""),
+                AvatarUpdatedAt = state.KnownAvatarUpdatedAt.GetValueOrDefault(id, 0),
                 UpdatedAt = now,
                 Deleted = true,
             };
@@ -243,6 +256,7 @@ internal sealed class SyncCoordinator
                 if (!bySyncId.TryGetValue(record.Id, out var victim)) continue;
                 await invalidateSessionAsync(victim.Id);
                 BackgroundStore.DeleteImage(victim.BackgroundImage);
+                AvatarStore.DeleteImage(victim.AvatarImage);
                 store.Remove(victim.Id);
                 TryDeleteProfile(victim.Id);
                 applied = true;
@@ -254,6 +268,9 @@ internal sealed class SyncCoordinator
                 byte[]? bgDownload = null;
                 if (record.HasBackground && record.BgUpdatedAt > 0)
                     bgDownload = await TryDownloadBackground(http, record, notes);
+                byte[]? avatarDownload = null;
+                if (record.HasAvatar && record.AvatarUpdatedAt > 0)
+                    avatarDownload = await TryDownloadAvatar(http, record, notes);
                 var draft = new Account(1, record.Name.Length > 0 ? record.Name : "Muse")
                 {
                     Avatar = record.Avatar.Length > 0 ? record.Avatar : "m",
@@ -269,6 +286,8 @@ internal sealed class SyncCoordinator
                 {
                     if (bgDownload != null)
                         added.BackgroundImage = BackgroundStore.SaveSyncedBytes(added.Id, bgDownload);
+                    if (avatarDownload != null)
+                        added.AvatarImage = AvatarStore.SaveSyncedBytes(added.Id, avatarDownload);
                     if (record.Ck.Length > 0)
                         TryStagePendingCredentials(added.Id, added.Name, record.Ck);
                 });
@@ -325,6 +344,26 @@ internal sealed class SyncCoordinator
                     applied = true;
                 }
             }
+            if (record.AvatarUpdatedAt > localRecord.AvatarUpdatedAt)
+            {
+                if (record.HasAvatar)
+                {
+                    var downloaded = await TryDownloadAvatar(http, record, notes);
+                    if (downloaded != null)
+                    {
+                        updated.AvatarImage = AvatarStore.SaveSyncedBytes(local.Id, downloaded);
+                        dirty = true;
+                        applied = true;
+                    }
+                }
+                else if (localRecord.HasAvatar)
+                {
+                    AvatarStore.DeleteImage(local.AvatarImage);
+                    updated.AvatarImage = "";
+                    dirty = true;
+                    applied = true;
+                }
+            }
             if (dirty)
             {
                 store.UpdateFromSync(updated);
@@ -341,7 +380,7 @@ internal sealed class SyncCoordinator
             store.SetSyncOrderUpdatedAt(merged.OrderUpdatedAt);
         }
 
-        // ---- 5. 背景上传（本地胜出且远端缺失/较旧才传） ----
+        // ---- 5. 背景/头像上传（本地胜出且远端缺失/较旧才传） ----
         foreach (var record in merged.Accounts)
         {
             if (record.Deleted || !record.HasBackground) continue;
@@ -353,6 +392,29 @@ internal sealed class SyncCoordinator
             if (!localBgBytes.TryGetValue(record.Id, out var bytes)) continue;
             try { await http.PutAsync(BackgroundPath(record.Id), bytes); }
             catch (Exception ex) { notes.Add($"背景图上传失败（{record.Name}）：{ex.Message}"); }
+        }
+        foreach (var record in merged.Accounts)
+        {
+            if (record.Deleted || !record.HasAvatar) continue;
+            if (!localRecords.TryGetValue(record.Id, out var localRecord)) continue;
+            if (localRecord.AvatarUpdatedAt != record.AvatarUpdatedAt) continue; // 胜出方不是本地
+            var remoteRecord = remoteById.GetValueOrDefault(record.Id);
+            if (remoteRecord != null && remoteRecord.AvatarUpdatedAt >= record.AvatarUpdatedAt
+                && remoteRecord.AvatarSha256 == record.AvatarSha256) continue; // 远端已有同一张
+            if (!localAvatarBytes.TryGetValue(record.Id, out var bytes)) continue;
+            try { await http.PutAsync(AvatarPath(record.Id), bytes); }
+            catch (Exception ex) { notes.Add($"头像图上传失败（{record.Name}）：{ex.Message}"); }
+        }
+
+        // ---- 5b. 远端头像文件清理：合并结果为墓碑或无头像、而远端文档此前记有头像 → 删 av_ 文件。
+        // 失败只记日志：文件成孤儿也无害（文档已不引用，日后重设头像会覆盖同名文件）。 ----
+        foreach (var record in merged.Accounts)
+        {
+            if (!record.Deleted && record.HasAvatar) continue;
+            var remoteRecord = remoteById.GetValueOrDefault(record.Id);
+            if (remoteRecord == null || !remoteRecord.HasAvatar) continue;
+            try { await http.DeleteAsync(AvatarPath(record.Id)); }
+            catch (Exception ex) { Log.I("Sync", "avatar remote delete failed: " + ex.GetType().Name); }
         }
 
         // ---- 6. 上传合并结果 ----
@@ -371,6 +433,8 @@ internal sealed class SyncCoordinator
             newState.KnownCk[record.Id] = record.Ck;
             newState.KnownBgSha[record.Id] = record.BgSha256;
             newState.KnownBgUpdatedAt[record.Id] = record.BgUpdatedAt;
+            newState.KnownAvatarSha[record.Id] = record.AvatarSha256;
+            newState.KnownAvatarUpdatedAt[record.Id] = record.AvatarUpdatedAt;
         }
         store.SetSyncLocalStateJson(newState.ToJson());
         foreach (var account in store.All())
@@ -388,6 +452,8 @@ internal sealed class SyncCoordinator
     }
 
     private static string BackgroundPath(string syncId) => "/bg_" + Uri.EscapeDataString(syncId) + ".jpg";
+
+    private static string AvatarPath(string syncId) => "/av_" + Uri.EscapeDataString(syncId) + ".png";
 
     private static string Sha256Hex(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
@@ -407,6 +473,26 @@ internal sealed class SyncCoordinator
         catch (Exception ex)
         {
             notes.Add($"背景图下载失败（{record.Name}）：{ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task<byte[]?> TryDownloadAvatar(SyncHttpClient http, SyncAccountRecord record, List<string> notes)
+    {
+        try
+        {
+            var bytes = await http.GetAsync(AvatarPath(record.Id));
+            if (bytes == null) return null;
+            if (record.AvatarSha256.Length > 0 && Sha256Hex(bytes) != record.AvatarSha256)
+            {
+                notes.Add($"头像图校验不一致，已跳过（{record.Name}）");
+                return null;
+            }
+            return bytes;
+        }
+        catch (Exception ex)
+        {
+            notes.Add($"头像图下载失败（{record.Name}）：{ex.Message}");
             return null;
         }
     }

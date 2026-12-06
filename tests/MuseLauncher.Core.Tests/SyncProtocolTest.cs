@@ -73,6 +73,7 @@ public class SyncProtocolTest
                     Id = "acc-a", Name = "主力号", Tags = "电商,主力", Avatar = "m",
                     ProxyHome = "http://192.168.124.250:57881", ProxyOutside = "", ProxyMode = "home",
                     HasBackground = true, BgSha256 = "ab12", BgUpdatedAt = 100,
+                    HasAvatar = true, AvatarSha256 = "cd34", AvatarUpdatedAt = 150,
                     Ck = "hatch_sess=xyz", CkUpdatedAt = 200, UpdatedAt = 300,
                 },
                 new() { Id = "acc-b", Name = "gone", UpdatedAt = 50, Deleted = true },
@@ -118,7 +119,8 @@ public class SyncProtocolTest
                  {
                      "\"version\"", "\"deviceId\"", "\"updatedAt\"", "\"accounts\"", "\"id\"", "\"name\"",
                      "\"tags\"", "\"avatar\"", "\"proxyHome\"", "\"proxyOutside\"", "\"proxyMode\"",
-                     "\"hasBackground\"", "\"bgSha256\"", "\"bgUpdatedAt\"", "\"ck\"", "\"ckUpdatedAt\"", "\"deleted\"",
+                     "\"hasBackground\"", "\"bgSha256\"", "\"bgUpdatedAt\"", "\"hasAvatar\"", "\"avatarSha256\"", "\"avatarUpdatedAt\"",
+                    "\"ck\"", "\"ckUpdatedAt\"", "\"deleted\"",
                  })
             Assert.Contains(field, json);
     }
@@ -173,6 +175,88 @@ public class SyncProtocolTest
         Assert.True(record.HasBackground);
         Assert.Equal("ff00", record.BgSha256);
         Assert.Equal(800, record.BgUpdatedAt);
+    }
+
+    [Fact]
+    public void Merge_AvatarIndependentByAvatarUpdatedAt()
+    {
+        var localRec = Rec("a", 500, "local-fields");
+        localRec.HasAvatar = false; localRec.AvatarUpdatedAt = 100;
+        var remoteRec = Rec("a", 400, "remote-fields");
+        remoteRec.HasAvatar = true; remoteRec.AvatarSha256 = "aa11"; remoteRec.AvatarUpdatedAt = 800;
+        var merged = SyncMerger.Merge(Payload(localRec), Payload(remoteRec), "dev", 1000);
+        var record = Assert.Single(merged.Accounts);
+        Assert.Equal("local-fields", record.Name);          // 字段看 updatedAt：本地新
+        Assert.True(record.HasAvatar);                      // 头像看 avatarUpdatedAt：远端新
+        Assert.Equal("aa11", record.AvatarSha256);
+        Assert.Equal(800, record.AvatarUpdatedAt);
+    }
+
+    [Fact]
+    public void Merge_AvatarClearWithNewerTimestampWins()
+    {
+        var localRec = Rec("a", 500);
+        localRec.HasAvatar = true; localRec.AvatarSha256 = "aa11"; localRec.AvatarUpdatedAt = 100;
+        var remoteRec = Rec("a", 400);
+        remoteRec.HasAvatar = false; remoteRec.AvatarSha256 = ""; remoteRec.AvatarUpdatedAt = 900;
+        var merged = SyncMerger.Merge(Payload(localRec), Payload(remoteRec), "dev", 1000);
+        var record = Assert.Single(merged.Accounts);
+        Assert.False(record.HasAvatar);                     // 远端清除更新 → 清除传播
+        Assert.Equal("", record.AvatarSha256);
+        Assert.Equal(900, record.AvatarUpdatedAt);
+    }
+
+    [Fact]
+    public void Merge_AvatarSetWithNewerTimestampBeatsOlderClear()
+    {
+        var localRec = Rec("a", 500);
+        localRec.HasAvatar = true; localRec.AvatarSha256 = "bb22"; localRec.AvatarUpdatedAt = 900;
+        var remoteRec = Rec("a", 400);
+        remoteRec.HasAvatar = false; remoteRec.AvatarSha256 = ""; remoteRec.AvatarUpdatedAt = 100;
+        var merged = SyncMerger.Merge(Payload(localRec), Payload(remoteRec), "dev", 1000);
+        var record = Assert.Single(merged.Accounts);
+        Assert.True(record.HasAvatar);                      // 旧清除不能盖掉新头像（防复活口径）
+        Assert.Equal("bb22", record.AvatarSha256);
+        Assert.Equal(900, record.AvatarUpdatedAt);
+    }
+
+    [Fact]
+    public void Merge_AvatarTieKeepsLocal()
+    {
+        var localRec = Rec("a", 500);
+        localRec.HasAvatar = true; localRec.AvatarSha256 = "local"; localRec.AvatarUpdatedAt = 700;
+        var remoteRec = Rec("a", 400);
+        remoteRec.HasAvatar = true; remoteRec.AvatarSha256 = "remote"; remoteRec.AvatarUpdatedAt = 700;
+        var merged = SyncMerger.Merge(Payload(localRec), Payload(remoteRec), "dev", 1000);
+        var record = Assert.Single(merged.Accounts);
+        Assert.Equal("local", record.AvatarSha256);         // 并列本地优先，与其余各路一致
+        Assert.Equal(700, record.AvatarUpdatedAt);
+    }
+
+    [Fact]
+    public void PayloadJson_AvatarFieldsRoundTrip_AndLegacyDefaults()
+    {
+        var payload = new SyncPayload
+        {
+            DeviceId = "d",
+            Accounts = new List<SyncAccountRecord>
+            {
+                new() { Id = "a", Name = "n", HasAvatar = true, AvatarSha256 = "ee55", AvatarUpdatedAt = 123 },
+            },
+        };
+        var back = SyncPayloadCodec.FromJson(SyncPayloadCodec.ToJson(payload));
+        var record = Assert.Single(back.Accounts);
+        Assert.True(record.HasAvatar);
+        Assert.Equal("ee55", record.AvatarSha256);
+        Assert.Equal(123, record.AvatarUpdatedAt);
+
+        // 老文档无头像字段 → 按无头像处理，不报错。
+        var legacy = SyncPayloadCodec.FromJson("{\"version\":1,\"deviceId\":\"d\",\"updatedAt\":1,"
+            + "\"accounts\":[{\"id\":\"a\",\"name\":\"n\"}]}");
+        var legacyRecord = Assert.Single(legacy.Accounts);
+        Assert.False(legacyRecord.HasAvatar);
+        Assert.Equal("", legacyRecord.AvatarSha256);
+        Assert.Equal(0, legacyRecord.AvatarUpdatedAt);
     }
 
     [Fact]
@@ -275,6 +359,21 @@ public class SyncProtocolTest
         Assert.Equal(300, survivor.UpdatedAt);
         var tombstone = Assert.Single(report.Payload.Accounts, record => record.Deleted);
         Assert.Equal("b", tombstone.Id);
+    }
+
+    [Fact]
+    public void Dedupe_SurvivorKeepsNewerAvatarFromLoser()
+    {
+        var localRec = DupRec("a", 300, "Dup", "http://h:1", "");
+        localRec.HasAvatar = false; localRec.AvatarUpdatedAt = 100;
+        var remoteRec = DupRec("b", 200, "Dup", "http://h:1", "");
+        remoteRec.HasAvatar = true; remoteRec.AvatarSha256 = "cc33"; remoteRec.AvatarUpdatedAt = 900;
+        var report = SyncMerger.MergeWithReport(Payload(localRec), Payload(remoteRec), "dev", 5000);
+        var survivor = Assert.Single(report.Payload.Accounts, record => !record.Deleted);
+        Assert.Equal("a", survivor.Id);
+        Assert.True(survivor.HasAvatar);                    // 头像按 avatarUpdatedAt 从组内取新
+        Assert.Equal("cc33", survivor.AvatarSha256);
+        Assert.Equal(900, survivor.AvatarUpdatedAt);
     }
 
     [Fact]
@@ -493,6 +592,30 @@ public class SyncProtocolTest
     }
 
     [Fact]
+    public void LocalState_AvatarRoundTrip_AndLegacyDefaults()
+    {
+        var state = new SyncLocalState();
+        state.KnownAvatarSha["acc-1"] = "cafe";
+        state.KnownAvatarUpdatedAt["acc-1"] = 4242;
+        state.Tombstones.Add(new SyncAccountRecord
+        {
+            Id = "acc-9", Deleted = true, UpdatedAt = 7, Name = "gone",
+            AvatarSha256 = "deed", AvatarUpdatedAt = 99,
+        });
+        var back = SyncLocalState.FromJson(state.ToJson());
+        Assert.Equal("cafe", back.KnownAvatarSha["acc-1"]);
+        Assert.Equal(4242, back.KnownAvatarUpdatedAt["acc-1"]);
+        var stone = Assert.Single(back.Tombstones);
+        Assert.Equal("deed", stone.AvatarSha256);           // 墓碑保留头像字段（删远端 av_ 文件的依据）
+        Assert.Equal(99, stone.AvatarUpdatedAt);
+
+        // 旧状态 JSON 无头像键 → 空字典，不报错。
+        var legacy = SyncLocalState.FromJson("{\"knownCk\":{},\"tombstones\":[]}");
+        Assert.Empty(legacy.KnownAvatarSha);
+        Assert.Empty(legacy.KnownAvatarUpdatedAt);
+    }
+
+    [Fact]
     public void Tags_ConvertBetweenListAndSyncString()
     {
         Assert.Equal("电商,主力", SyncAccountRecord.TagsToSync(new List<string> { "电商", "主力" }));
@@ -513,6 +636,9 @@ public class SyncProtocolTest
         Assert.Equal(expected.HasBackground, actual.HasBackground);
         Assert.Equal(expected.BgSha256, actual.BgSha256);
         Assert.Equal(expected.BgUpdatedAt, actual.BgUpdatedAt);
+        Assert.Equal(expected.HasAvatar, actual.HasAvatar);
+        Assert.Equal(expected.AvatarSha256, actual.AvatarSha256);
+        Assert.Equal(expected.AvatarUpdatedAt, actual.AvatarUpdatedAt);
         Assert.Equal(expected.Ck, actual.Ck);
         Assert.Equal(expected.CkUpdatedAt, actual.CkUpdatedAt);
         Assert.Equal(expected.UpdatedAt, actual.UpdatedAt);

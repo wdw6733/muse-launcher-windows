@@ -17,6 +17,10 @@ public sealed class SyncAccountRecord
     public bool HasBackground { get; set; }
     public string BgSha256 { get; set; } = "";
     public long BgUpdatedAt { get; set; }
+    /// <summary>是否有自定义图片头像（字节走独立文件 av_&lt;id&gt;.png，与背景图同机制）。</summary>
+    public bool HasAvatar { get; set; }
+    public string AvatarSha256 { get; set; } = "";
+    public long AvatarUpdatedAt { get; set; }
     public string Ck { get; set; } = "";
     public long CkUpdatedAt { get; set; }
     public long UpdatedAt { get; set; }
@@ -34,6 +38,9 @@ public sealed class SyncAccountRecord
         HasBackground = HasBackground,
         BgSha256 = BgSha256,
         BgUpdatedAt = BgUpdatedAt,
+        HasAvatar = HasAvatar,
+        AvatarSha256 = AvatarSha256,
+        AvatarUpdatedAt = AvatarUpdatedAt,
         Ck = Ck,
         CkUpdatedAt = CkUpdatedAt,
         UpdatedAt = UpdatedAt,
@@ -93,6 +100,9 @@ public static class SyncPayloadCodec
         ["hasBackground"] = record.HasBackground,
         ["bgSha256"] = record.BgSha256,
         ["bgUpdatedAt"] = record.BgUpdatedAt,
+        ["hasAvatar"] = record.HasAvatar,
+        ["avatarSha256"] = record.AvatarSha256,
+        ["avatarUpdatedAt"] = record.AvatarUpdatedAt,
         ["ck"] = record.Ck,
         ["ckUpdatedAt"] = record.CkUpdatedAt,
         ["updatedAt"] = record.UpdatedAt,
@@ -169,6 +179,9 @@ public static class SyncPayloadCodec
             HasBackground = GetBool(item, "hasBackground"),
             BgSha256 = GetString(item, "bgSha256"),
             BgUpdatedAt = GetLong(item, "bgUpdatedAt"),
+            HasAvatar = GetBool(item, "hasAvatar"),
+            AvatarSha256 = GetString(item, "avatarSha256"),
+            AvatarUpdatedAt = GetLong(item, "avatarUpdatedAt"),
             Ck = GetString(item, "ck"),
             CkUpdatedAt = GetLong(item, "ckUpdatedAt"),
             UpdatedAt = GetLong(item, "updatedAt"),
@@ -217,8 +230,8 @@ public static class SyncPayloadCodec
 }
 
 /// <summary>
-/// 本地同步状态（不进同步文件）：上次合并后每个账号已知的 CK 与背景指纹、墓碑记录。
-/// 用于检测本地 CK/背景变化、本地删除（生成墓碑），以及合并后回写。
+/// 本地同步状态（不进同步文件）：上次合并后每个账号已知的 CK 与背景/头像指纹、墓碑记录。
+/// 用于检测本地 CK/背景/头像变化、本地删除（生成墓碑），以及合并后回写。
 /// </summary>
 public sealed class SyncLocalState
 {
@@ -231,6 +244,12 @@ public sealed class SyncLocalState
     /// <summary>syncId → 上次同步已知的背景更新时间（毫秒）。</summary>
     public Dictionary<string, long> KnownBgUpdatedAt { get; set; } = new(StringComparer.Ordinal);
 
+    /// <summary>syncId → 上次同步已知的头像图片 SHA-256（小写 hex）。</summary>
+    public Dictionary<string, string> KnownAvatarSha { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>syncId → 上次同步已知的头像更新时间（毫秒）。</summary>
+    public Dictionary<string, long> KnownAvatarUpdatedAt { get; set; } = new(StringComparer.Ordinal);
+
     /// <summary>墓碑记录（deleted=true 的完整记录，保留在同步文件里）。</summary>
     public List<SyncAccountRecord> Tombstones { get; set; } = new();
 
@@ -239,6 +258,8 @@ public sealed class SyncLocalState
         ["knownCk"] = KnownCk,
         ["knownBgSha"] = KnownBgSha,
         ["knownBgUpdatedAt"] = KnownBgUpdatedAt,
+        ["knownAvatarSha"] = KnownAvatarSha,
+        ["knownAvatarUpdatedAt"] = KnownAvatarUpdatedAt,
         ["tombstones"] = Tombstones.Select(SyncPayloadCodec.RecordToDictionary).ToList(),
     }, new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 
@@ -263,6 +284,14 @@ public sealed class SyncLocalState
                 foreach (var entry in at.EnumerateObject())
                     if (entry.Value.ValueKind == JsonValueKind.Number && entry.Value.TryGetInt64(out var ms))
                         state.KnownBgUpdatedAt[entry.Name] = ms;
+            if (root.TryGetProperty("knownAvatarSha", out var avSha) && avSha.ValueKind == JsonValueKind.Object)
+                foreach (var entry in avSha.EnumerateObject())
+                    if (entry.Value.ValueKind == JsonValueKind.String)
+                        state.KnownAvatarSha[entry.Name] = entry.Value.GetString() ?? "";
+            if (root.TryGetProperty("knownAvatarUpdatedAt", out var avAt) && avAt.ValueKind == JsonValueKind.Object)
+                foreach (var entry in avAt.EnumerateObject())
+                    if (entry.Value.ValueKind == JsonValueKind.Number && entry.Value.TryGetInt64(out var ms))
+                        state.KnownAvatarUpdatedAt[entry.Name] = ms;
             if (root.TryGetProperty("tombstones", out var stones) && stones.ValueKind == JsonValueKind.Array)
                 foreach (var item in stones.EnumerateArray())
                 {
