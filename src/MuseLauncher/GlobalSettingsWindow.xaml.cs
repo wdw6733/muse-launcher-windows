@@ -65,6 +65,7 @@ public partial class GlobalSettingsWindow : Window
         palette = ThemePalette.For(isDarkTheme);
 
         InitializeComponent();
+        MaxHeight = SystemParameters.WorkArea.Height * 0.95;
         SelectLevelRadio(autoApproveLevel);
         suppressLevelEvents = false;
         ApplyLanguage();

@@ -50,6 +50,7 @@ public partial class AccountConfigWindow : Window
         this.palette = palette ?? ThemePalette.Dark;
         this.profileDirectory = profileDirectory == null ? null : Path.GetFullPath(profileDirectory);
         InitializeComponent();
+        MaxHeight = SystemParameters.WorkArea.Height * 0.95;
         ApplyLanguage();
         ApplyTheme();
 
