@@ -25,6 +25,7 @@ public partial class AccountConfigWindow : Window
     private bool testing;
     private bool detecting;
     private string avatarImagePath = "";
+    private string backgroundImagePath = "";
 
     public bool Saved { get; private set; }
     public bool ProxyChanged { get; private set; }
@@ -54,6 +55,7 @@ public partial class AccountConfigWindow : Window
 
         AvatarInput.Text = account.Avatar;
         LoadAvatarImage(account.AvatarImage);
+        LoadBackgroundImage(account.BackgroundImage);
         NameInput.Text = account.Name;
         ProxyHomeInput.Text = original.ProxyHome;
         ProxyOutsideInput.Text = original.ProxyOutside;
@@ -74,6 +76,10 @@ public partial class AccountConfigWindow : Window
         UploadAvatarBtn.Content = Strings.ConfigAvatarPick;
         ClearAvatarBtn.Content = Strings.ConfigAvatarReset;
         HintAvatar.Text = Strings.ConfigAvatarHint;
+        LblBackground.Text = Strings.ConfigBackground;
+        PickBackgroundBtn.Content = Strings.ConfigBackgroundPick;
+        ClearBackgroundBtn.Content = Strings.ConfigBackgroundReset;
+        HintBackground.Text = Strings.ConfigBackgroundHint;
         LblName.Text = Strings.ConfigName;
         LblProxy.Text = Strings.ConfigProxy;
         LblProxyHome.Text = Strings.ConfigProxyHome;
@@ -104,13 +110,13 @@ public partial class AccountConfigWindow : Window
         Background = palette.DrawerBg;
         TilePreview.Background = palette.TileBg;
         TileText.Foreground = palette.Accent;
-        foreach (var label in new[] { LblAvatar, LblName, LblProxy, LblTags, LblCk })
+        foreach (var label in new[] { LblAvatar, LblBackground, LblName, LblProxy, LblTags, LblCk })
             label.Foreground = palette.Foreground;
         foreach (var label in new[] { LblProxyHome, LblProxyOutside, LblProxyMode })
             label.Foreground = palette.SecondaryText;
         foreach (var radio in new[] { ModeAutoRadio, ModeHomeRadio, ModeOutsideRadio })
             radio.Foreground = palette.SecondaryText;
-        foreach (var hint in new[] { HintAvatar, HintProxy1, HintProxy2, HintTags, TestStatus, HintCk, CkStatus })
+        foreach (var hint in new[] { HintAvatar, HintBackground, HintProxy1, HintProxy2, HintTags, TestStatus, HintCk, CkStatus })
             hint.Foreground = palette.MutedText;
         ForceProxyCheck.Foreground = palette.SecondaryText;
 
@@ -121,7 +127,7 @@ public partial class AccountConfigWindow : Window
             input.Background = palette.InputBg;
             input.BorderBrush = palette.BorderBrush;
         }
-        foreach (var btn in new[] { UploadAvatarBtn, ClearAvatarBtn, DetectBtn, TestHomeBtn, TestOutsideBtn, ShortcutBtn, CancelBtn, ImportCkBtn })
+        foreach (var btn in new[] { UploadAvatarBtn, ClearAvatarBtn, PickBackgroundBtn, ClearBackgroundBtn, DetectBtn, TestHomeBtn, TestOutsideBtn, ShortcutBtn, CancelBtn, ImportCkBtn })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
@@ -218,6 +224,62 @@ public partial class AccountConfigWindow : Window
         LoadAvatarImage("");
     }
 
+    private void LoadBackgroundImage(string path)
+    {
+        backgroundImagePath = path ?? "";
+        BackgroundPreview.Source = backgroundImagePath.Length > 0
+            ? BackgroundStore.LoadImage(backgroundImagePath)
+            : null;
+        BackgroundPreview.Visibility = BackgroundPreview.Source == null
+            ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnChooseBackgroundClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = Strings.ConfigBackgroundDialogTitle,
+            Filter = Strings.ConfigAvatarDialogFilter,
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+        if (dialog.ShowDialog(this) == true)
+        {
+            try
+            {
+                var extension = Path.GetExtension(dialog.FileName).ToLowerInvariant();
+                if (extension is not (".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif"))
+                    throw new InvalidDataException(Strings.ConfigAvatarInvalidType);
+                if (new FileInfo(dialog.FileName).Length > 10 * 1024 * 1024)
+                    throw new InvalidDataException(Strings.ConfigAvatarTooLarge);
+                var previous = backgroundImagePath;
+                LoadBackgroundImage(dialog.FileName);
+                if (BackgroundPreview.Source == null)
+                {
+                    LoadBackgroundImage(previous);
+                    TestStatus.Text = Strings.ConfigAvatarReadCorrupt;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                TestStatus.Text = Strings.F(nameof(Strings.ConfigAvatarReadFailedFmt), ex.Message);
+            }
+        }
+    }
+
+    private void OnResetBackgroundClick(object sender, RoutedEventArgs e) => LoadBackgroundImage("");
+
+    /// <summary>保存时把新选的背景图导入托管目录（缩放转 JPEG），返回存入账号的引用；未改动时原样返回。</summary>
+    private string StoreBackgroundImage(out string? createdPath)
+    {
+        createdPath = null;
+        if (backgroundImagePath.Length == 0) return "";
+        if (backgroundImagePath == original.BackgroundImage) return original.BackgroundImage;
+        var fileName = BackgroundStore.ImportImage(accountId, backgroundImagePath);
+        createdPath = BackgroundStore.ResolvePath(fileName);
+        return fileName;
+    }
+
     private void OnCreateShortcutClick(object sender, RoutedEventArgs e)
     {
         try
@@ -265,6 +327,7 @@ public partial class AccountConfigWindow : Window
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
         string? createdAvatar = null;
+        string? createdBackground = null;
         try
         {
             var draft = original.Clone();
@@ -290,11 +353,13 @@ public partial class AccountConfigWindow : Window
             ProxyChanged = draft.ProxyHome != original.ProxyHome || draft.ProxyOutside != original.ProxyOutside
                 || draft.ProxyMode != original.ProxyMode || draft.ForceProxy != original.ForceProxy;
             draft.AvatarImage = StoreAvatarImage(out createdAvatar);
+            draft.BackgroundImage = StoreBackgroundImage(out createdBackground);
             save(draft);
 
             Saved = true;
             // 旧头像仍可能被账号备份引用，保留以支持恢复。
             createdAvatar = null;
+            createdBackground = null;
             DialogResult = true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException
@@ -307,6 +372,14 @@ public partial class AccountConfigWindow : Window
             if (createdAvatar != null)
             {
                 try { File.Delete(createdAvatar); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    TestStatus.Text += Strings.ConfigAvatarCleanupWarn;
+                }
+            }
+            if (createdBackground != null)
+            {
+                try { File.Delete(createdBackground); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     TestStatus.Text += Strings.ConfigAvatarCleanupWarn;

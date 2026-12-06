@@ -126,6 +126,20 @@
             </DockPanel>
         </Border>
 
+        <!-- 任务完成提示音开关 -->
+        <Border x:Name="CardSound" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+            <DockPanel LastChildFill="True">
+                <Button x:Name="BtnSoundToggle" DockPanel.Dock="Right" Content="已开启" Style="{StaticResource SmallBtn}"
+                        VerticalAlignment="Center" Click="OnSoundToggleClick"/>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                    <TextBlock x:Name="LblSound" Text="任务完成提示音" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock x:Name="SubSound"
+                               Text="任一账号回复完成时播放提示音，后台账号完成也会响；不同账号音高不同，可分辨是哪个账号完成。"
+                               Foreground="#8A9099" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
         <!-- 下载目录 -->
         <Border x:Name="CardDownload" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
             <DockPanel LastChildFill="True">

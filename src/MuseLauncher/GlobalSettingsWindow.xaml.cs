@@ -12,6 +12,7 @@ public partial class GlobalSettingsWindow : Window
     private readonly Func<string, string> setLanguage;
     private readonly Func<int, int> setAutoApproveLevel;
     private readonly Func<bool> toggleTaskBoard;
+    private readonly Func<bool> toggleCompletionSound;
     private readonly Func<string> pickDownloadDir;
     private readonly Func<string> resetDownloadDir;
     private readonly Action openCredentials;
@@ -21,6 +22,7 @@ public partial class GlobalSettingsWindow : Window
     private bool isDarkTheme;
     private string currentLanguagePref;
     private bool taskBoardEnabled;
+    private bool completionSoundEnabled;
     private string currentDownloadDir;
     private bool suppressLevelEvents = true;
     private ThemePalette palette;
@@ -30,6 +32,7 @@ public partial class GlobalSettingsWindow : Window
         string languagePref,
         int autoApproveLevel,
         bool taskBoardEnabled,
+        bool completionSoundEnabled,
         string downloadDir,
         string currentVersion,
         bool hasUpdate,
@@ -37,6 +40,7 @@ public partial class GlobalSettingsWindow : Window
         Func<string, string> setLanguage,
         Func<int, int> setAutoApproveLevel,
         Func<bool> toggleTaskBoard,
+        Func<bool> toggleCompletionSound,
         Func<string> pickDownloadDir,
         Func<string> resetDownloadDir,
         Action openCredentials,
@@ -45,11 +49,13 @@ public partial class GlobalSettingsWindow : Window
         this.isDarkTheme = isDarkTheme;
         currentLanguagePref = LanguageHelper.Normalize(languagePref);
         this.taskBoardEnabled = taskBoardEnabled;
+        this.completionSoundEnabled = completionSoundEnabled;
         currentDownloadDir = downloadDir ?? "";
         this.toggleTheme = toggleTheme;
         this.setLanguage = setLanguage;
         this.setAutoApproveLevel = setAutoApproveLevel;
         this.toggleTaskBoard = toggleTaskBoard;
+        this.toggleCompletionSound = toggleCompletionSound;
         this.pickDownloadDir = pickDownloadDir;
         this.resetDownloadDir = resetDownloadDir;
         this.openCredentials = openCredentials;
@@ -98,6 +104,9 @@ public partial class GlobalSettingsWindow : Window
         LblTaskBoard.Text = Strings.GsTaskBoardTitle;
         SubTaskBoard.Text = Strings.GsTaskBoardSub;
 
+        LblSound.Text = Strings.GsSoundTitle;
+        SubSound.Text = Strings.GsSoundSub;
+
         LblDownload.Text = Strings.GsDownloadTitle;
         BtnResetDir.Content = Strings.GsDownloadReset;
         BtnPickDir.Content = Strings.GsDownloadPick;
@@ -129,6 +138,7 @@ public partial class GlobalSettingsWindow : Window
         AutoApproveBadge.Foreground = level > AutoApproveHelper.LevelOff ? palette.Accent : palette.MutedText;
 
         RefreshTaskBoardToggleVisual();
+        RefreshSoundToggleVisual();
 
         SubDownload.Text = string.IsNullOrWhiteSpace(currentDownloadDir) ? Strings.GsDownloadDefault : currentDownloadDir;
         BtnResetDir.Visibility = string.IsNullOrWhiteSpace(currentDownloadDir) ? Visibility.Collapsed : Visibility.Visible;
@@ -159,14 +169,21 @@ public partial class GlobalSettingsWindow : Window
         BtnTaskBoardToggle.Foreground = taskBoardEnabled ? Brushes.White : palette.Foreground;
     }
 
+    private void RefreshSoundToggleVisual()
+    {
+        BtnSoundToggle.Content = completionSoundEnabled ? Strings.GsStateOn : Strings.GsStateOff;
+        BtnSoundToggle.Background = completionSoundEnabled ? palette.Accent : palette.ButtonBg;
+        BtnSoundToggle.Foreground = completionSoundEnabled ? Brushes.White : palette.Foreground;
+    }
+
     private void ApplyTheme()
     {
         Background = palette.DrawerBg;
-        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardDownload, CardCredentials, CardUpdate })
+        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardDownload, CardCredentials, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
+        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
             title.Foreground = palette.Foreground;
-        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
+        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
             sub.Foreground = palette.MutedText;
         foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate })
         {
@@ -175,6 +192,7 @@ public partial class GlobalSettingsWindow : Window
         }
         RefreshLanguageButtonsVisual();
         RefreshTaskBoardToggleVisual();
+        RefreshSoundToggleVisual();
         if (hasUpdate)
         {
             BtnCheckUpdate.Background = palette.Accent;
@@ -207,6 +225,12 @@ public partial class GlobalSettingsWindow : Window
     {
         taskBoardEnabled = toggleTaskBoard();
         RefreshTaskBoardToggleVisual();
+    }
+
+    private void OnSoundToggleClick(object sender, RoutedEventArgs e)
+    {
+        completionSoundEnabled = toggleCompletionSound();
+        RefreshSoundToggleVisual();
     }
 
     private int CurrentSelectedLevel()

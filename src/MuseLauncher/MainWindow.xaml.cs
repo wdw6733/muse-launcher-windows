@@ -63,6 +63,13 @@ public partial class MainWindow : Window
     private bool isDarkTheme = true;
     private int autoApproveLevel;
     private bool taskBoardEnabled;
+    private bool completionSoundEnabled;
+    /// <summary>完成铃声播放器（持有引用防被 GC 中断播放）与同对话去重记录</summary>
+    private System.Media.SoundPlayer? chimePlayer;
+    private readonly Dictionary<string, long> lastChimeAt = new();
+    /// <summary>自定义背景层：WebContainer 最底层（背景图 + 主题色遮罩），在所有 WebView 之下</summary>
+    private Image? backgroundImage;
+    private Border? backgroundScrim;
     private bool showingTaskTab;
     private bool taskListDirty = true;
     private ThemePalette palette = ThemePalette.Dark;
@@ -96,6 +103,8 @@ public partial class MainWindow : Window
         isDarkTheme = store.IsDarkTheme();
         autoApproveLevel = store.GetAutoApproveLevel();
         taskBoardEnabled = store.IsTaskBoardEnabled();
+        completionSoundEnabled = store.IsCompletionSoundEnabled();
+        SetupBackgroundLayer();
         palette = ThemePalette.For(isDarkTheme);
         ApplyLanguage();
         ApplyThemeVisuals();
@@ -141,7 +150,8 @@ public partial class MainWindow : Window
 
     internal AccountsStore Accounts => store;
     internal IReadOnlyDictionary<long, AccountWebHost> HostedSessions => sessions.Snapshot();
-    internal int HostedControlCount => WebContainer.Children.Count;
+    // 背景层（图片 + 遮罩）也挂在 WebContainer 里，计数只算 WebView2 控件本身
+    internal int HostedControlCount => WebContainer.Children.OfType<Microsoft.Web.WebView2.Wpf.WebView2>().Count();
     internal BrowserViewState DisplayState => viewState;
     internal Task ActivateAccountAsync(long id) => SwitchTo(id, animate: true);
 
@@ -274,6 +284,7 @@ public partial class MainWindow : Window
         isDarkTheme = next;
         palette = ThemePalette.For(isDarkTheme);
         ApplyThemeVisuals();
+        RefreshBackgroundLayer();
         RenderAccounts();
         foreach (var host in sessions.Snapshot().Values)
             _ = host.ApplyThemeAsync(isDarkTheme, syncDom: true);
@@ -412,6 +423,94 @@ public partial class MainWindow : Window
         return taskBoardEnabled;
     }
 
+    private bool ToggleCompletionSound()
+    {
+        if (closing) return completionSoundEnabled;
+        var next = !completionSoundEnabled;
+        try { store.SetCompletionSoundEnabled(next); }
+        catch (Exception ex) { ReportOperationFailure(Strings.ToastSoundSaveFailed, ex); return completionSoundEnabled; }
+
+        completionSoundEnabled = next;
+        foreach (var host in sessions.Snapshot().Values)
+            _ = host.ApplyCompletionSoundAsync(completionSoundEnabled);
+
+        Toast(completionSoundEnabled ? Strings.ToastSoundOn : Strings.ToastSoundOff);
+        return completionSoundEnabled;
+    }
+
+    /// <summary>
+    /// 任务完成铃声：与任务面板是否开启无关，后台账号完成同样响（事件来自该账号自己的 host）；
+    /// 同一账号同一对话 15 秒内只响一次；音高按账号派生，多号并行时可分辨是哪个账号完成。
+    /// </summary>
+    private void PlayCompletionChime(long accountId, string chatUrl)
+    {
+        if (!completionSoundEnabled || closing) return;
+        var key = accountId + "|" + (chatUrl ?? "");
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (lastChimeAt.TryGetValue(key, out var last) && now - last < 15_000) return;
+        lastChimeAt[key] = now;
+        try
+        {
+            var wav = CompletionChime.BuildWav(CompletionChime.SemitoneOffsetForAccount(accountId));
+            chimePlayer?.Stop();
+            chimePlayer?.Dispose();
+            chimePlayer = new System.Media.SoundPlayer(new MemoryStream(wav));
+            chimePlayer.Play();
+        }
+        catch (Exception ex)
+        {
+            Log.I("MuseSound", "chime failed: " + ex.GetType().Name);
+        }
+    }
+
+    /// <summary>在 WebContainer 最底层铺背景图层（图 + 主题色遮罩），WebView 后续添加都在其上。</summary>
+    private void SetupBackgroundLayer()
+    {
+        backgroundImage = new Image
+        {
+            Stretch = Stretch.UniformToFill,
+            Visibility = Visibility.Collapsed,
+        };
+        RenderOptions.SetBitmapScalingMode(backgroundImage, BitmapScalingMode.HighQuality);
+        backgroundScrim = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            Opacity = BackgroundHelper.ScrimOpacity,
+        };
+        WebContainer.Children.Insert(0, backgroundImage);
+        WebContainer.Children.Insert(1, backgroundScrim);
+    }
+
+    /// <summary>
+    /// 按当前账号刷新背景层：有自定义背景时显示图片 + 主题色遮罩，
+    /// 并把当前 host 的控件底色设透明（页面侧透明样式由 host 在导航完成时注入）；
+    /// 无背景时隐藏图层并恢复控件底色。切换账号 / 主题 / 配置保存后调用。
+    /// </summary>
+    private void RefreshBackgroundLayer()
+    {
+        if (backgroundImage == null || backgroundScrim == null || sessions == null) return;
+        var current = sessions.Current;
+        Account? account = null;
+        if (current != null && viewState.AccountId == current.AccountId)
+            account = store.FindById(current.AccountId);
+        var bitmap = account != null ? BackgroundStore.LoadImage(account.BackgroundImage) : null;
+        if (bitmap != null && current != null && account != null)
+        {
+            backgroundImage.Source = bitmap;
+            backgroundImage.Visibility = Visibility.Visible;
+            backgroundScrim.Background = palette.SurfaceBg;
+            backgroundScrim.Visibility = Visibility.Visible;
+            current.SetBackgroundVisual(true);
+        }
+        else
+        {
+            backgroundImage.Visibility = Visibility.Collapsed;
+            backgroundImage.Source = null;
+            backgroundScrim.Visibility = Visibility.Collapsed;
+            if (current != null) current.SetBackgroundVisual(false);
+        }
+    }
+
     private void OnRailTasksClick(object sender, RoutedEventArgs e)
     {
         if (!taskBoardEnabled) return;
@@ -441,9 +540,14 @@ public partial class MainWindow : Window
 
     private void OnTaskEventReceived(AccountWebHost host, string rawJson)
     {
-        if (closing || !taskBoardEnabled) return;
+        if (closing) return;
+        if (!taskBoardEnabled && !completionSoundEnabled) return;
         var parsed = TaskBoardStore.ParseEventJson(rawJson);
         if (parsed == null) return;
+        // 完成铃声独立于任务面板：后台账号完成同样响
+        if (completionSoundEnabled && parsed.Type == "completed")
+            PlayCompletionChime(host.AccountId, parsed.Url);
+        if (!taskBoardEnabled) return;
         var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (taskBoard.ReportEvent(host.AccountId, parsed.Type, parsed.Url, parsed.Title, parsed.Summary, nowMs))
             RenderTaskBoard();
@@ -693,6 +797,7 @@ public partial class MainWindow : Window
             store.GetLanguage(),
             autoApproveLevel,
             taskBoardEnabled,
+            completionSoundEnabled,
             store.GetDownloadDirectory(),
             UpdateService.CurrentVersion,
             hasUpdate,
@@ -700,6 +805,7 @@ public partial class MainWindow : Window
             setLanguage: SetLanguage,
             setAutoApproveLevel: SetAutoApproveLevel,
             toggleTaskBoard: ToggleTaskBoard,
+            toggleCompletionSound: ToggleCompletionSound,
             pickDownloadDir: PickDownloadDirectory,
             resetDownloadDir: ResetDownloadDirectory,
             openCredentials: () => OnCredentialsClick(this, new RoutedEventArgs()),
@@ -979,7 +1085,9 @@ public partial class MainWindow : Window
         var host = await AccountWebHost.CreateAsync(id, configuration,
             control => WebContainer.Children.Add(control), cancellationToken,
             isDarkTheme: isDarkTheme, downloadDirectory: store.GetDownloadDirectory(),
-            autoApproveLevel: autoApproveLevel, taskBoardEnabled: taskBoardEnabled);
+            autoApproveLevel: autoApproveLevel, taskBoardEnabled: taskBoardEnabled,
+            completionSoundEnabled: completionSoundEnabled,
+            hasBackground: !string.IsNullOrWhiteSpace(store.FindById(id)?.BackgroundImage));
         try
         {
             if (PendingCredentials.Exists(configuration.ProfileDirectory!))
@@ -1024,6 +1132,7 @@ public partial class MainWindow : Window
         ErrorOverlay.Visibility = viewState.Error != null ? Visibility.Visible : Visibility.Collapsed;
         ErrorMsg.Text = viewState.Error ?? "";
         RefreshNavigationChrome();
+        RefreshBackgroundLayer();
     }
 
     private void RefreshNavigationChrome()
@@ -1264,6 +1373,7 @@ public partial class MainWindow : Window
             pendingRequests.Remove(id);
             if (pendingPopupAccountId == id) PendingPopup.IsOpen = false;
             AvatarStore.DeleteImage(existing.AvatarImage);
+            BackgroundStore.DeleteImage(existing.BackgroundImage);
             taskBoard.RemoveByAccount(id);
             recoveryAttempts.Remove(id);
             editId = confirmDelId = -1;
@@ -1818,6 +1928,14 @@ public partial class MainWindow : Window
                 ProfilePath(id)) { Owner = this };
             window.ShowDialog();
             RenderAccounts();
+            if (window.Saved)
+            {
+                // 背景图可能已更换/清除：同步到存活 host 并刷新背景层（代理变了走重建路径时新 host 会自带）
+                var updatedAccount = store.FindById(id);
+                if (sessions.Snapshot().TryGetValue(id, out var liveHost))
+                    liveHost.SetBackgroundEnabled(!string.IsNullOrWhiteSpace(updatedAccount?.BackgroundImage));
+                RefreshBackgroundLayer();
+            }
             if (window.CookiesImported)
             {
                 // 粘贴的 CK 已写入待恢复文件：重建会话让 CreateWebViewAsync 立即消费并校验，

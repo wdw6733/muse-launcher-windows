@@ -28,8 +28,12 @@ public sealed class AccountWebHost : IAsyncDisposable
     private bool isDarkTheme = true;
     private int autoApproveLevel;
     private bool taskBoardEnabled;
+    private bool completionSoundEnabled = true;
     private int syncedAutoApproveLevel = -1;
-    private bool? syncedTaskBoardEnabled;
+    private bool? syncedProbeEnabled;
+    private bool backgroundEnabled;
+    private bool? syncedBackgroundEnabled;
+    private bool backgroundVisualActive;
     private bool? syncedThemeCookieDark;
     private int activeDownloads;
 
@@ -87,7 +91,9 @@ public sealed class AccountWebHost : IAsyncDisposable
         bool isDarkTheme = true,
         string? downloadDirectory = null,
         int autoApproveLevel = 0,
-        bool taskBoardEnabled = false)
+        bool taskBoardEnabled = false,
+        bool completionSoundEnabled = true,
+        bool hasBackground = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var proxy = ProxyConfiguration.Parse(configuration.Proxy);
@@ -115,6 +121,8 @@ public sealed class AccountWebHost : IAsyncDisposable
             isDarkTheme = isDarkTheme,
             autoApproveLevel = AutoApproveHelper.ClampLevel(autoApproveLevel),
             taskBoardEnabled = taskBoardEnabled,
+            completionSoundEnabled = completionSoundEnabled,
+            backgroundEnabled = hasBackground,
         };
         try
         {
@@ -229,18 +237,20 @@ public sealed class AccountWebHost : IAsyncDisposable
             if (success && MuseUrlHelper.IsMusePage(url))
             {
                 syncedAutoApproveLevel = -1;
-                syncedTaskBoardEnabled = null;
+                syncedProbeEnabled = null;
+                syncedBackgroundEnabled = null;
                 _ = syncedThemeCookieDark == isDarkTheme
                     ? SyncThemeDomOnlyAsync(isDarkTheme)
                     : ApplyThemeAsync(isDarkTheme, syncDom: true);
                 if (autoApproveLevel > AutoApproveHelper.LevelOff) _ = ApplyAutoApproveLevelAsync(autoApproveLevel);
-                if (taskBoardEnabled) _ = ApplyTaskBoardAsync(true);
+                if (ProbeEnabled) _ = ApplyTaskBoardAsync(taskBoardEnabled);
+                _ = ApplyBackgroundAsync();
             }
             NavigationCompleted?.Invoke(this, success, ErrorMessage);
         };
         core.WebMessageReceived += (_, e) =>
         {
-            if (disposing || !taskBoardEnabled) return;
+            if (disposing || !ProbeEnabled) return;
             if (!MuseUrlHelper.IsMusePage(e.Source)) return;
             string raw;
             try { raw = e.TryGetWebMessageAsString(); }
@@ -363,7 +373,9 @@ public sealed class AccountWebHost : IAsyncDisposable
         if (disposing || Control.CoreWebView2 == null) return;
         try
         {
-            Control.DefaultBackgroundColor = ThemePalette.For(dark).WebViewBgColor;
+            Control.DefaultBackgroundColor = backgroundVisualActive
+                ? System.Drawing.Color.Transparent
+                : ThemePalette.For(dark).WebViewBgColor;
             var core = Control.CoreWebView2;
             core.Profile.PreferredColorScheme = dark
                 ? CoreWebView2PreferredColorScheme.Dark
@@ -440,23 +452,71 @@ public sealed class AccountWebHost : IAsyncDisposable
     public async Task ApplyTaskBoardAsync(bool enabled)
     {
         taskBoardEnabled = enabled;
+        await SyncProbeAsync();
+    }
+
+    public async Task ApplyCompletionSoundAsync(bool enabled)
+    {
+        completionSoundEnabled = enabled;
+        await SyncProbeAsync();
+    }
+
+    /// <summary>探针脚本的实际开关：任务面板与完成铃声共用同一套 completed 事件，任一开启即注入。</summary>
+    public bool ProbeEnabled => taskBoardEnabled || completionSoundEnabled;
+
+    private async Task SyncProbeAsync()
+    {
+        var enabled = ProbeEnabled;
         if (disposing || IsSuspended || Control.CoreWebView2 == null) return;
         if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
-        if (syncedTaskBoardEnabled == enabled) return;
-        if (syncedTaskBoardEnabled == null && !enabled)
+        if (syncedProbeEnabled == enabled) return;
+        if (syncedProbeEnabled == null && !enabled)
         {
-            syncedTaskBoardEnabled = false;
+            syncedProbeEnabled = false;
             return;
         }
         try
         {
             await Control.CoreWebView2.ExecuteScriptAsync(TaskProbeHelper.BuildSyncScript(enabled));
-            syncedTaskBoardEnabled = enabled;
+            syncedProbeEnabled = enabled;
         }
         catch (Exception ex)
         {
             Log.I("MuseTaskBoard", $"sync failed id={AccountId} type={ex.GetType().Name}");
         }
+    }
+
+    /// <summary>把本账号的背景图开关同步到页面：开启时注入透明背景样式，控件下方的宿主背景层透出。</summary>
+    public async Task ApplyBackgroundAsync()
+    {
+        if (disposing || IsSuspended || Control.CoreWebView2 == null) return;
+        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
+        if (syncedBackgroundEnabled == backgroundEnabled) return;
+        try
+        {
+            await Control.CoreWebView2.ExecuteScriptAsync(BackgroundHelper.BuildSyncScript(backgroundEnabled));
+            syncedBackgroundEnabled = backgroundEnabled;
+        }
+        catch (Exception ex)
+        {
+            Log.I("MuseBackground", $"sync failed id={AccountId} type={ex.GetType().Name}");
+        }
+    }
+
+    public void SetBackgroundEnabled(bool enabled)
+    {
+        backgroundEnabled = enabled;
+        _ = ApplyBackgroundAsync();
+    }
+
+    /// <summary>控件底色透明开关：仅当前台账号且有背景图时透明，露出 WebContainer 下方的背景层。</summary>
+    public void SetBackgroundVisual(bool active)
+    {
+        backgroundVisualActive = active;
+        if (disposing) return;
+        Control.DefaultBackgroundColor = active
+            ? System.Drawing.Color.Transparent
+            : ThemePalette.For(isDarkTheme).WebViewBgColor;
     }
 
     /// <summary>

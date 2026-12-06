@@ -20,6 +20,9 @@ public class Account
     /// <summary>自定义图片头像（可为应用数据 avatars 目录文件名，或本地图片完整路径；空表示使用文字头像）</summary>
     public string AvatarImage { get; set; } = "";
 
+    /// <summary>自定义聊天背景图（应用数据 backgrounds 目录文件名，或本地图片完整路径；空表示默认背景，按账号单独设置）</summary>
+    public string BackgroundImage { get; set; } = "";
+
     /// <summary>
     /// 旧版单代理地址（兼容保留）。双地址字段都为空时，解析时代理按 host 归类回落到此值；
     /// 保存双地址配置时此字段同步为镜像值（家里优先），供旧版本与凭证归档读取。
@@ -48,6 +51,7 @@ public class Account
     {
         Avatar = Avatar,
         AvatarImage = AvatarImage,
+        BackgroundImage = BackgroundImage,
         Proxy = Proxy,
         ProxyHome = ProxyHome,
         ProxyOutside = ProxyOutside,

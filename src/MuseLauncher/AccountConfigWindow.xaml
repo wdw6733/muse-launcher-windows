@@ -74,6 +74,20 @@
             </StackPanel>
         </DockPanel>
 
+        <!-- 聊天背景图（按账号单独设置） -->
+        <TextBlock x:Name="LblBackground" Text="聊天背景" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
+        <Border Margin="0,8,0,0" Height="86" CornerRadius="8" ClipToBounds="True" Background="#0F1114">
+            <Image x:Name="BackgroundPreview" Stretch="UniformToFill" Visibility="Collapsed"/>
+        </Border>
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+            <Button x:Name="PickBackgroundBtn" Content="选择图片" Style="{StaticResource SmallBtn}"
+                    Click="OnChooseBackgroundClick"/>
+            <Button x:Name="ClearBackgroundBtn" Content="恢复默认" Style="{StaticResource SmallBtn}"
+                    Margin="6,0,0,0" Click="OnResetBackgroundClick"/>
+        </StackPanel>
+        <TextBlock x:Name="HintBackground" Text="只对本账号生效，会压在主题色遮罩下淡淡透出，不影响文字阅读"
+                   Foreground="#8A9099" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
+
         <!-- 名称 -->
         <TextBlock x:Name="LblName" Text="名称" Style="{StaticResource FieldLabel}" Margin="0,14,0,0"/>
         <TextBox x:Name="NameInput" Style="{StaticResource FieldInput}" MaxLength="16" Margin="0,8,0,0"/>

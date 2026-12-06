@@ -25,6 +25,7 @@ public static class AccountJsonCodec
                 ["name"] = account.Name,
                 ["avatar"] = account.Avatar,
                 ["avatarImage"] = account.AvatarImage,
+                ["backgroundImage"] = account.BackgroundImage,
                 ["proxy"] = LegacyMirror(account),
                 ["proxyHome"] = account.ProxyHome,
                 ["proxyOutside"] = account.ProxyOutside,
@@ -89,6 +90,8 @@ public static class AccountJsonCodec
                         account.Avatar = avatar.GetString() ?? "m";
                     if (item.TryGetProperty("avatarImage", out var avatarImage) && avatarImage.ValueKind == JsonValueKind.String)
                         account.AvatarImage = (avatarImage.GetString() ?? "").Trim();
+                    if (item.TryGetProperty("backgroundImage", out var backgroundImage) && backgroundImage.ValueKind == JsonValueKind.String)
+                        account.BackgroundImage = (backgroundImage.GetString() ?? "").Trim();
                     if (item.TryGetProperty("proxy", out var proxy) && proxy.ValueKind == JsonValueKind.String)
                         account.Proxy = proxy.GetString() ?? "";
                     var hasHome = item.TryGetProperty("proxyHome", out var home) && home.ValueKind == JsonValueKind.String;
