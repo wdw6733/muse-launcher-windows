@@ -17,12 +17,17 @@ public partial class GlobalSettingsWindow : Window
     private readonly Func<string> resetDownloadDir;
     private readonly Action openCredentials;
     private readonly Action checkUpdate;
+    private readonly Func<bool> toggleSync;
+    private readonly Action<string> setSyncKey;
+    private readonly Action<string> setSyncAddresses;
+    private readonly Func<Task<string>> syncNow;
     private readonly bool hasUpdate;
     private readonly string currentVersion;
     private bool isDarkTheme;
     private string currentLanguagePref;
     private bool taskBoardEnabled;
     private bool completionSoundEnabled;
+    private bool syncEnabled;
     private string currentDownloadDir;
     private bool suppressLevelEvents = true;
     private ThemePalette palette;
@@ -44,12 +49,25 @@ public partial class GlobalSettingsWindow : Window
         Func<string> pickDownloadDir,
         Func<string> resetDownloadDir,
         Action openCredentials,
-        Action checkUpdate)
+        Action checkUpdate,
+        bool syncEnabled,
+        string syncKey,
+        string syncAddresses,
+        string syncStatus,
+        Func<bool> toggleSync,
+        Action<string> setSyncKey,
+        Action<string> setSyncAddresses,
+        Func<Task<string>> syncNow)
     {
         this.isDarkTheme = isDarkTheme;
         currentLanguagePref = LanguageHelper.Normalize(languagePref);
         this.taskBoardEnabled = taskBoardEnabled;
         this.completionSoundEnabled = completionSoundEnabled;
+        this.syncEnabled = syncEnabled;
+        this.toggleSync = toggleSync;
+        this.setSyncKey = setSyncKey;
+        this.setSyncAddresses = setSyncAddresses;
+        this.syncNow = syncNow;
         currentDownloadDir = downloadDir ?? "";
         this.toggleTheme = toggleTheme;
         this.setLanguage = setLanguage;
@@ -66,6 +84,9 @@ public partial class GlobalSettingsWindow : Window
 
         InitializeComponent();
         MaxHeight = SystemParameters.WorkArea.Height * 0.95;
+        SyncKeyBox.Password = syncKey ?? "";
+        SyncAddrBox.Text = syncAddresses ?? "";
+        SyncStatusText.Text = syncStatus ?? "";
         SelectLevelRadio(autoApproveLevel);
         suppressLevelEvents = false;
         ApplyLanguage();
@@ -108,6 +129,12 @@ public partial class GlobalSettingsWindow : Window
         LblSound.Text = Strings.GsSoundTitle;
         SubSound.Text = Strings.GsSoundSub;
 
+        LblSync.Text = Strings.GsSyncTitle;
+        SubSync.Text = Strings.GsSyncSub;
+        LblSyncKey.Text = Strings.GsSyncKey;
+        LblSyncAddr.Text = Strings.GsSyncAddr;
+        BtnSyncNow.Content = Strings.GsSyncNow;
+
         LblDownload.Text = Strings.GsDownloadTitle;
         BtnResetDir.Content = Strings.GsDownloadReset;
         BtnPickDir.Content = Strings.GsDownloadPick;
@@ -140,6 +167,7 @@ public partial class GlobalSettingsWindow : Window
 
         RefreshTaskBoardToggleVisual();
         RefreshSoundToggleVisual();
+        RefreshSyncToggleVisual();
 
         SubDownload.Text = string.IsNullOrWhiteSpace(currentDownloadDir) ? Strings.GsDownloadDefault : currentDownloadDir;
         BtnResetDir.Visibility = string.IsNullOrWhiteSpace(currentDownloadDir) ? Visibility.Collapsed : Visibility.Visible;
@@ -177,16 +205,40 @@ public partial class GlobalSettingsWindow : Window
         BtnSoundToggle.Foreground = completionSoundEnabled ? Brushes.White : palette.Foreground;
     }
 
+    private void RefreshSyncToggleVisual()
+    {
+        BtnSyncToggle.Content = syncEnabled ? Strings.GsStateOn : Strings.GsStateOff;
+        BtnSyncToggle.Background = syncEnabled ? palette.Accent : palette.ButtonBg;
+        BtnSyncToggle.Foreground = syncEnabled ? Brushes.White : palette.Foreground;
+    }
+
+    private void OnSyncToggleClick(object sender, RoutedEventArgs e)
+    {
+        syncEnabled = toggleSync();
+        RefreshSyncToggleVisual();
+    }
+
+    private void OnSyncKeyChanged(object sender, RoutedEventArgs e) => setSyncKey(SyncKeyBox.Password);
+
+    private void OnSyncAddrChanged(object sender, TextChangedEventArgs e) => setSyncAddresses(SyncAddrBox.Text);
+
+    private async void OnSyncNowClick(object sender, RoutedEventArgs e)
+    {
+        BtnSyncNow.IsEnabled = false;
+        try { SyncStatusText.Text = await syncNow(); }
+        finally { BtnSyncNow.IsEnabled = true; }
+    }
+
     private void ApplyTheme()
     {
         Background = palette.DrawerBg;
-        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardDownload, CardCredentials, CardUpdate })
+        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardSync, CardDownload, CardCredentials, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
+        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblSync, LblSyncKey, LblSyncAddr, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
             title.Foreground = palette.Foreground;
-        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
+        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubSync, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
             sub.Foreground = palette.MutedText;
-        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate })
+        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnSyncNow })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
@@ -194,6 +246,7 @@ public partial class GlobalSettingsWindow : Window
         RefreshLanguageButtonsVisual();
         RefreshTaskBoardToggleVisual();
         RefreshSoundToggleVisual();
+        RefreshSyncToggleVisual();
         if (hasUpdate)
         {
             BtnCheckUpdate.Background = palette.Accent;

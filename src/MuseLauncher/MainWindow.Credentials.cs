@@ -321,6 +321,7 @@ public partial class MainWindow
                     }
                 }
             }
+            sync.TriggerBackground();
             var sep = Strings.IsChinese ? "、" : ", ";
             return Strings.F(nameof(Strings.CredImportDoneFmt), imported.Count)
                 + (needsLogin.Count == 0 ? Strings.CredImportCookiesWritten

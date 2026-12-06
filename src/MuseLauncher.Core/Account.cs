@@ -44,6 +44,18 @@ public class Account
     /// <summary>标签（侧栏可按标签搜索）</summary>
     public List<string> Tags { get; set; } = new();
 
+    /// <summary>
+    /// NAS 同步身份（不透明字符串，跨端合并的键）。空 = 尚未分配，
+    /// 首次启用同步时由同步层生成并回存；从远端导入的账号保留远端 id。
+    /// </summary>
+    public string SyncId { get; set; } = "";
+
+    /// <summary>账号字段最后修改时间（Unix 毫秒，同步合并按此取新）；旧数据缺省 0。</summary>
+    public long UpdatedAt { get; set; }
+
+    /// <summary>CK 最后变更时间（Unix 毫秒，同步合并时 CK 独立按此取新）；旧数据缺省 0。</summary>
+    public long CkUpdatedAt { get; set; }
+
     /// <summary>登录态：运行时从 Cookie 探测，不持久化</summary>
     public bool Logged { get; set; }
 
@@ -58,6 +70,9 @@ public class Account
         ProxyMode = ProxyMode,
         ForceProxy = ForceProxy,
         Tags = new List<string>(Tags),
+        SyncId = SyncId,
+        UpdatedAt = UpdatedAt,
+        CkUpdatedAt = CkUpdatedAt,
         Logged = Logged,
     };
 }

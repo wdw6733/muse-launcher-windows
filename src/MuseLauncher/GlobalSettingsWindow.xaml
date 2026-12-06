@@ -141,6 +141,36 @@
             </DockPanel>
         </Border>
 
+        <!-- NAS 账号同步 -->
+        <Border x:Name="CardSync" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+            <StackPanel>
+                <DockPanel LastChildFill="True">
+                    <Button x:Name="BtnSyncToggle" DockPanel.Dock="Right" Content="已关闭" Style="{StaticResource SmallBtn}"
+                            VerticalAlignment="Center" Click="OnSyncToggleClick"/>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                        <TextBlock x:Name="LblSync" Text="NAS 账号同步" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="SubSync"
+                                   Text="账号列表与登录 CK 加密同步到家里 NAS，手机与电脑自动对齐。"
+                                   Foreground="#8A9099" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </DockPanel>
+                <TextBlock x:Name="LblSyncKey" Text="同步口令" Foreground="#C3C8D0" FontSize="12" Margin="0,10,0,0"/>
+                <PasswordBox x:Name="SyncKeyBox" Margin="0,6,0,0" PasswordChanged="OnSyncKeyChanged"
+                             Background="#0F1114" Foreground="#E9EBEE" CaretBrush="#E9EBEE"
+                             BorderBrush="#23262D" BorderThickness="1" Padding="10,8" FontSize="13"/>
+                <TextBlock x:Name="LblSyncAddr" Text="NAS 地址（逗号分隔，按顺序尝试）" Foreground="#C3C8D0" FontSize="12" Margin="0,10,0,0"/>
+                <TextBox x:Name="SyncAddrBox" Margin="0,6,0,0" TextChanged="OnSyncAddrChanged"
+                         Background="#0F1114" Foreground="#E9EBEE" CaretBrush="#E9EBEE"
+                         BorderBrush="#23262D" BorderThickness="1" Padding="10,8" FontSize="13"/>
+                <DockPanel Margin="0,10,0,0" LastChildFill="False">
+                    <Button x:Name="BtnSyncNow" Content="立即同步" Style="{StaticResource SmallBtn}"
+                            Click="OnSyncNowClick"/>
+                    <TextBlock x:Name="SyncStatusText" DockPanel.Dock="Right" Foreground="#8A9099" FontSize="11.5"
+                               VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right"/>
+                </DockPanel>
+            </StackPanel>
+        </Border>
+
         <!-- 下载目录 -->
         <Border x:Name="CardDownload" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
             <DockPanel LastChildFill="True">

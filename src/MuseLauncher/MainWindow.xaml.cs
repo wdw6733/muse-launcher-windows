@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     private const int SplashTimeoutMs = 8000;
     private readonly AccountsStore store;
     private readonly SessionCoordinator<AccountWebHost, BrowserSessionConfiguration> sessions;
+    private readonly SyncCoordinator sync;
     private readonly BrowserViewState viewState = new();
     private readonly TaskBoardStore taskBoard = new();
     private readonly CancellationTokenSource lifetime = new();
@@ -122,6 +123,11 @@ public partial class MainWindow : Window
                 }
                 return host.DisposeAsync().AsTask();
             });
+        sync = new SyncCoordinator(store,
+            () => sessions.Snapshot(),
+            id => ProfilePath(id),
+            id => sessions.InvalidateAsync(id),
+            () => { RenderAccounts(); RefreshBackgroundLayer(); });
         toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
         toastTimer.Tick += (_, _) => { toastTimer.Stop(); ToastPopup.IsOpen = false; };
         idleSuspendTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
@@ -144,6 +150,7 @@ public partial class MainWindow : Window
             var current = store.GetCurrentId();
             if (current > 0 && viewState.AccountId == null) await SwitchTo(current, animate: true);
             ProbeNonAliveSoon();
+            if (store.IsSyncEnabled()) _ = sync.RunAsync();
             _ = AutoCheckUpdateSoonAsync();
         };
     }
@@ -421,6 +428,46 @@ public partial class MainWindow : Window
         RenderTaskBoard();
         Toast(taskBoardEnabled ? Strings.ToastTaskBoardOn : Strings.ToastTaskBoardOff);
         return taskBoardEnabled;
+    }
+
+    private bool ToggleSyncEnabled()
+    {
+        if (closing) return store.IsSyncEnabled();
+        var next = !store.IsSyncEnabled();
+        try
+        {
+            store.SetSyncEnabled(next);
+            if (next)
+            {
+                // 首次启用：存量账号盖时间戳并分配同步身份，随后立即同步一轮。
+                sync.EnsureInitialized();
+                sync.TriggerBackground();
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast(Strings.F(nameof(Strings.ToastSyncFailedFmt), ex.Message));
+            return store.IsSyncEnabled();
+        }
+        return next;
+    }
+
+    private string SyncStatusText()
+    {
+        var error = store.GetSyncLastError();
+        if (error.Length > 0) return Strings.F(nameof(Strings.GsSyncStatusFailFmt), error);
+        var last = store.GetSyncLastAt();
+        if (last <= 0) return Strings.GsSyncStatusNever;
+        return Strings.F(nameof(Strings.GsSyncStatusOkFmt),
+            DateTimeOffset.FromUnixTimeMilliseconds(last).LocalDateTime.ToString("MM-dd HH:mm"));
+    }
+
+    private async Task<string> SyncNowAsync()
+    {
+        sync.EnsureInitialized();
+        var result = await sync.RunAsync();
+        Toast(result.Success ? Strings.ToastSyncDone : Strings.F(nameof(Strings.ToastSyncFailedFmt), result.Message));
+        return SyncStatusText();
     }
 
     private bool ToggleCompletionSound()
@@ -809,7 +856,15 @@ public partial class MainWindow : Window
             pickDownloadDir: PickDownloadDirectory,
             resetDownloadDir: ResetDownloadDirectory,
             openCredentials: () => OnCredentialsClick(this, new RoutedEventArgs()),
-            checkUpdate: () => OnCheckUpdateClick(this, new RoutedEventArgs()))
+            checkUpdate: () => OnCheckUpdateClick(this, new RoutedEventArgs()),
+            syncEnabled: store.IsSyncEnabled(),
+            syncKey: store.GetSyncKey(),
+            syncAddresses: store.GetSyncAddresses(),
+            syncStatus: SyncStatusText(),
+            toggleSync: ToggleSyncEnabled,
+            setSyncKey: key => store.SetSyncKey(key),
+            setSyncAddresses: addresses => store.SetSyncAddresses(addresses),
+            syncNow: SyncNowAsync)
         { Owner = this };
         dialog.ShowDialog();
     }
@@ -1331,6 +1386,7 @@ public partial class MainWindow : Window
             editId = confirmDelId = -1;
             await SwitchTo(account.Id, animate: true);
             Toast(string.Format(Strings.ToastCreatedFmt, account.Name));
+            sync.TriggerBackground();
         }
         catch (Exception ex) { ReportOperationFailure(Strings.ToastAccountCreateFailed, ex); }
     }
@@ -1343,6 +1399,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(name)) { RenderAccounts(); return; }
         try { store.Rename(id, LimitText(name, 16)); }
         catch (Exception ex) { ReportOperationFailure(Strings.ToastRenameFailed, ex); }
+        sync.TriggerBackground();
         RenderAccounts();
     }
 
@@ -1369,6 +1426,7 @@ public partial class MainWindow : Window
             await sessions.InvalidateAsync(id);
             // 落盘成功后才删目录，保存失败不会留下“账号仍在、登录数据已删”的状态。
             store.Remove(id);
+            sync.TriggerBackground();
             effectiveProxies.Remove(id);
             pendingRequests.Remove(id);
             if (pendingPopupAccountId == id) PendingPopup.IsOpen = false;
@@ -1924,7 +1982,7 @@ public partial class MainWindow : Window
         if (account == null) return;
         try
         {
-            var window = new AccountConfigWindow(account, updated => store.Update(updated), avatarDirectory, palette,
+            var window = new AccountConfigWindow(account, updated => { store.Update(updated); sync.TriggerBackground(); }, avatarDirectory, palette,
                 ProfilePath(id)) { Owner = this };
             window.ShowDialog();
             RenderAccounts();

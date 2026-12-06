@@ -24,4 +24,9 @@
     <ProjectReference Include="..\..\src\MuseLauncher.Core\MuseLauncher.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="fixtures\sync-fixture.bin" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="fixtures\sync-fixture-plain.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

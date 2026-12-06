@@ -208,8 +208,69 @@ public sealed class AccountsStore
             if (index < 0) throw new InvalidOperationException("账号已不存在");
             var replacement = updated.Clone();
             replacement.Logged = candidate[index].Logged;
+            // 本地编辑即一次修改：盖上当前时间，同步合并时才能胜过远端旧副本。
+            replacement.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             candidate[index] = replacement;
             Persist(candidate, nextId, currentId);
+        }
+    }
+
+    /// <summary>同步专用更新：原样采用传入的时间戳（不盖当前时间），避免合并结果回写造成时间戳反馈循环。</summary>
+    public void UpdateFromSync(Account updated)
+    {
+        ArgumentNullException.ThrowIfNull(updated);
+        lock (gate)
+        {
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            var index = candidate.FindIndex(account => account.Id == updated.Id);
+            if (index < 0) throw new InvalidOperationException("账号已不存在");
+            var replacement = updated.Clone();
+            replacement.Logged = candidate[index].Logged;
+            candidate[index] = replacement;
+            Persist(candidate, nextId, currentId);
+        }
+    }
+
+    /// <summary>
+    /// 同步导入新账号：分配新的本地数字 ID，但完整保留草稿的同步身份（SyncId）、
+    /// 背景图与时间戳。prepare 在落盘前调用（建档案目录、写待恢复 CK 等），与凭证导入同一套路。
+    /// </summary>
+    public Account AddSynced(Account draft, Action<Account>? prepare = null)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        lock (gate)
+        {
+            var id = nextId;
+            while (accounts.Any(account => account.Id == id) || isIdReserved(id))
+            {
+                if (id == long.MaxValue) throw new InvalidOperationException("账号 ID 已耗尽");
+                id = checked(id + 1);
+            }
+            if (id == long.MaxValue) throw new InvalidOperationException("账号 ID 已耗尽");
+            var added = new Account(id, draft.Name)
+            {
+                Avatar = draft.Avatar,
+                AvatarImage = draft.AvatarImage,
+                BackgroundImage = draft.BackgroundImage,
+                Proxy = draft.Proxy,
+                ProxyHome = draft.ProxyHome,
+                ProxyOutside = draft.ProxyOutside,
+                ProxyMode = draft.ProxyMode,
+                ForceProxy = draft.ForceProxy,
+                Tags = new List<string>(draft.Tags),
+                SyncId = draft.SyncId,
+                UpdatedAt = draft.UpdatedAt,
+                CkUpdatedAt = draft.CkUpdatedAt,
+                Logged = false,
+            };
+            prepare?.Invoke(added);
+            var published = added.Clone();
+            published.Logged = false;
+            var candidate = accounts.Select(account => account.Clone()).ToList();
+            candidate.Add(published);
+            var candidateCurrent = accounts.Count == 0 ? id : currentId;
+            Persist(candidate, checked(id + 1), candidateCurrent);
+            return published.Clone();
         }
     }
 
@@ -299,4 +360,46 @@ public sealed class AccountsStore
 
     public string GetLanguage() { lock (gate) return LanguageHelper.Normalize(prefs.GetString("language", LanguageHelper.System)); }
     public void SetLanguage(string? language) { lock (gate) prefs.PutString("language", LanguageHelper.Normalize(language)); }
+
+    // ---------- NAS 账号同步设置 ----------
+
+    /// <summary>同步基地址默认值：NAS 局域网地址优先，NetBird 地址兜底（同一台 NAS 的两个入口）。</summary>
+    public const string DefaultSyncAddresses = "http://192.168.124.251:39281, http://10.99.59.196:39281";
+
+    public bool IsSyncEnabled() { lock (gate) return prefs.GetBoolean("syncEnabled", false); }
+    public void SetSyncEnabled(bool value) { lock (gate) prefs.PutBoolean("syncEnabled", value); }
+
+    /// <summary>同步口令：一物两用——既是 MLSYNC1 加密口令，也是 NAS 传输的 Basic Auth 密码。</summary>
+    public string GetSyncKey() { lock (gate) return prefs.GetString("syncKey", "") ?? ""; }
+    public void SetSyncKey(string? key) { lock (gate) prefs.PutString("syncKey", (key ?? "").Trim()); }
+
+    public string GetSyncAddresses() { lock (gate) return prefs.GetString("syncAddresses", DefaultSyncAddresses) ?? DefaultSyncAddresses; }
+    public void SetSyncAddresses(string? addresses) { lock (gate) prefs.PutString("syncAddresses", (addresses ?? "").Trim()); }
+
+    /// <summary>本机同步身份（写入同步文件 deviceId），首次读取时生成并持久化。</summary>
+    public string GetSyncDeviceId()
+    {
+        lock (gate)
+        {
+            var existing = prefs.GetString("syncDeviceId", "");
+            if (!string.IsNullOrWhiteSpace(existing)) return existing;
+            var created = "win-" + Guid.NewGuid().ToString("N");
+            prefs.PutString("syncDeviceId", created);
+            return created;
+        }
+    }
+
+    /// <summary>是否已完成首次启用初始化（给存量账号盖时间戳、分配同步身份）。</summary>
+    public bool IsSyncInitialized() { lock (gate) return prefs.GetBoolean("syncInitialized", false); }
+    public void SetSyncInitialized(bool value) { lock (gate) prefs.PutBoolean("syncInitialized", value); }
+
+    public long GetSyncLastAt() { lock (gate) return prefs.GetLong("syncLastAt", 0); }
+    public void SetSyncLastAt(long unixMs) { lock (gate) prefs.PutLong("syncLastAt", unixMs); }
+
+    public string GetSyncLastError() { lock (gate) return prefs.GetString("syncLastError", "") ?? ""; }
+    public void SetSyncLastError(string? error) { lock (gate) prefs.PutString("syncLastError", error ?? ""); }
+
+    /// <summary>本地同步状态 JSON（SyncLocalState：已知 CK/背景指纹 + 墓碑）。</summary>
+    public string GetSyncLocalStateJson() { lock (gate) return prefs.GetString("syncLocalState", "") ?? ""; }
+    public void SetSyncLocalStateJson(string? json) { lock (gate) prefs.PutString("syncLocalState", json ?? ""); }
 }

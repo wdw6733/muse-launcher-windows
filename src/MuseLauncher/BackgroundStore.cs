@@ -95,6 +95,39 @@ public static class BackgroundStore
         }
     }
 
+    /// <summary>按 LoadImage 相同的路径规则读取背景图原始字节（同步计算 SHA / 上传用）；不存在返回 null。</summary>
+    public static byte[]? TryReadBytes(string? pathOrFileName)
+    {
+        if (string.IsNullOrWhiteSpace(pathOrFileName)) return null;
+        var trimmed = pathOrFileName.Trim();
+        var fullPath = Path.IsPathRooted(trimmed)
+            ? trimmed
+            : Path.Combine(BackgroundsRoot, Path.GetFileName(trimmed));
+        if (string.IsNullOrEmpty(fullPath) || !File.Exists(fullPath)) return null;
+        try { return File.ReadAllBytes(fullPath); }
+        catch (Exception ex)
+        {
+            Log.I("Background", "read bytes failed: " + ex.GetType().Name);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 同步下载的背景图字节原样落盘（不重编码，保证与远端 SHA 一致，避免双端反复横跳）。
+    /// 固定文件名 bg_&lt;id&gt;_sync.jpg，原子覆盖，返回文件名。
+    /// </summary>
+    public static string SaveSyncedBytes(long accountId, byte[] bytes)
+    {
+        Directory.CreateDirectory(BackgroundsRoot);
+        var fileName = $"bg_{accountId}_sync.jpg";
+        var targetPath = Path.Combine(BackgroundsRoot, fileName);
+        var tempPath = targetPath + ".tmp";
+        File.WriteAllBytes(tempPath, bytes);
+        File.Move(tempPath, targetPath, overwrite: true);
+        Cache.TryRemove(targetPath, out _);
+        return fileName;
+    }
+
     /// <summary>仅删除由 BackgroundStore 托管在 backgrounds 目录内的文件，绝不删除用户外部路径文件。</summary>
     public static void DeleteImage(string? pathOrFileName)
     {

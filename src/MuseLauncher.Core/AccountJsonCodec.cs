@@ -32,6 +32,9 @@ public static class AccountJsonCodec
                 ["proxyMode"] = ModeToJson(account.ProxyMode),
                 ["forceProxy"] = account.ForceProxy,
                 ["tags"] = account.Tags,
+                ["syncId"] = account.SyncId,
+                ["updatedAt"] = account.UpdatedAt,
+                ["ckUpdatedAt"] = account.CkUpdatedAt,
             };
             if (!string.IsNullOrWhiteSpace(account.AvatarImage))
                 entry["avatarImage"] = account.AvatarImage.Trim();
@@ -109,6 +112,12 @@ public static class AccountJsonCodec
                     }
                     if (item.TryGetProperty("forceProxy", out var force) && force.ValueKind == JsonValueKind.True)
                         account.ForceProxy = true;
+                    if (item.TryGetProperty("syncId", out var syncId) && syncId.ValueKind == JsonValueKind.String)
+                        account.SyncId = (syncId.GetString() ?? "").Trim();
+                    if (item.TryGetProperty("updatedAt", out var updatedAt) && updatedAt.ValueKind == JsonValueKind.Number && updatedAt.TryGetInt64(out var updatedMs))
+                        account.UpdatedAt = Math.Max(0, updatedMs);
+                    if (item.TryGetProperty("ckUpdatedAt", out var ckUpdatedAt) && ckUpdatedAt.ValueKind == JsonValueKind.Number && ckUpdatedAt.TryGetInt64(out var ckMs))
+                        account.CkUpdatedAt = Math.Max(0, ckMs);
                     if (item.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var tag in tags.EnumerateArray())
