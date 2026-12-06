@@ -884,10 +884,12 @@ public partial class MainWindow : Window
             checkUpdate: () => OnCheckUpdateClick(this, new RoutedEventArgs()),
             syncEnabled: store.IsSyncEnabled(),
             syncKey: store.GetSyncKey(),
+            syncUsername: store.GetSyncUsername(),
             syncAddresses: store.GetSyncAddresses(),
             syncStatus: SyncStatusText(),
             toggleSync: ToggleSyncEnabled,
             setSyncKey: key => store.SetSyncKey(key),
+            setSyncUsername: username => store.SetSyncUsername(username),
             setSyncAddresses: addresses => store.SetSyncAddresses(addresses),
             syncNow: SyncNowAsync,
             getAccounts: () => store.All())

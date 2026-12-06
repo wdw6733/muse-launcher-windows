@@ -210,7 +210,7 @@ internal sealed class SyncCoordinator
         };
 
         // ---- 2. 拉远端并解密 ----
-        using var http = new SyncHttpClient(addresses, key);
+        using var http = new SyncHttpClient(addresses, store.GetSyncUsername(), key);
         var remoteBytes = await http.GetAsync("/sync.bin");
         var remotePayload = new SyncPayload();
         if (remoteBytes != null)

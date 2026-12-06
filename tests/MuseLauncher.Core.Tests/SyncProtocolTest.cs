@@ -421,6 +421,32 @@ public class SyncProtocolTest
         Assert.Equal(777, new AccountsStore(kv).GetSyncOrderUpdatedAt());
     }
 
+    [Fact]
+    public void Store_SyncUsername_StoredWinsAndBlankFallsBackToMuse()
+    {
+        var kv = new MemoryKv();
+
+        // 从未存过（老用户升级场景）→ 回退 muse，连接行为与写死时一致。
+        Assert.Equal("muse", new AccountsStore(kv).GetSyncUsername());
+        Assert.Equal(AccountsStore.DefaultSyncUsername, new AccountsStore(kv).GetSyncUsername());
+
+        // 存了就用存的，且跨实例持久。
+        new AccountsStore(kv).SetSyncUsername("alice");
+        Assert.Equal("alice", new AccountsStore(kv).GetSyncUsername());
+
+        // 保存时去空白。
+        new AccountsStore(kv).SetSyncUsername("  bob  ");
+        Assert.Equal("bob", new AccountsStore(kv).GetSyncUsername());
+
+        // 存空/纯空白/null → 回退 muse。
+        new AccountsStore(kv).SetSyncUsername("");
+        Assert.Equal("muse", new AccountsStore(kv).GetSyncUsername());
+        new AccountsStore(kv).SetSyncUsername("   ");
+        Assert.Equal("muse", new AccountsStore(kv).GetSyncUsername());
+        new AccountsStore(kv).SetSyncUsername(null);
+        Assert.Equal("muse", new AccountsStore(kv).GetSyncUsername());
+    }
+
     // ---------- 本地编解码新增字段 ----------
 
     [Fact]

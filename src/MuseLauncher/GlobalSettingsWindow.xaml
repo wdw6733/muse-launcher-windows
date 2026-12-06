@@ -158,6 +158,10 @@
                 <PasswordBox x:Name="SyncKeyBox" Margin="0,6,0,0" PasswordChanged="OnSyncKeyChanged"
                              Background="#0F1114" Foreground="#E9EBEE" CaretBrush="#E9EBEE"
                              BorderBrush="#23262D" BorderThickness="1" Padding="10,8" FontSize="13"/>
+                <TextBlock x:Name="LblSyncUser" Text="同步用户名（留空则用 muse）" Foreground="#C3C8D0" FontSize="12" Margin="0,10,0,0"/>
+                <TextBox x:Name="SyncUserBox" Margin="0,6,0,0" TextChanged="OnSyncUserChanged"
+                         Background="#0F1114" Foreground="#E9EBEE" CaretBrush="#E9EBEE"
+                         BorderBrush="#23262D" BorderThickness="1" Padding="10,8" FontSize="13"/>
                 <TextBlock x:Name="LblSyncAddr" Text="NAS 地址（逗号分隔，按顺序尝试）" Foreground="#C3C8D0" FontSize="12" Margin="0,10,0,0"/>
                 <TextBox x:Name="SyncAddrBox" Margin="0,6,0,0" TextChanged="OnSyncAddrChanged"
                          Background="#0F1114" Foreground="#E9EBEE" CaretBrush="#E9EBEE"

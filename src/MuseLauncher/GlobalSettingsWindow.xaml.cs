@@ -19,6 +19,7 @@ public partial class GlobalSettingsWindow : Window
     private readonly Action checkUpdate;
     private readonly Func<bool> toggleSync;
     private readonly Action<string> setSyncKey;
+    private readonly Action<string> setSyncUsername;
     private readonly Action<string> setSyncAddresses;
     private readonly Func<Task<string>> syncNow;
     private readonly Func<IReadOnlyList<Account>> getAccounts;
@@ -58,10 +59,12 @@ public partial class GlobalSettingsWindow : Window
         Action checkUpdate,
         bool syncEnabled,
         string syncKey,
+        string syncUsername,
         string syncAddresses,
         string syncStatus,
         Func<bool> toggleSync,
         Action<string> setSyncKey,
+        Action<string> setSyncUsername,
         Action<string> setSyncAddresses,
         Func<Task<string>> syncNow,
         Func<IReadOnlyList<Account>> getAccounts)
@@ -74,6 +77,7 @@ public partial class GlobalSettingsWindow : Window
         this.syncEnabled = syncEnabled;
         this.toggleSync = toggleSync;
         this.setSyncKey = setSyncKey;
+        this.setSyncUsername = setSyncUsername;
         this.setSyncAddresses = setSyncAddresses;
         this.syncNow = syncNow;
         currentDownloadDir = downloadDir ?? "";
@@ -94,6 +98,7 @@ public partial class GlobalSettingsWindow : Window
         MaxHeight = SystemParameters.WorkArea.Height * 0.95;
         Closed += (_, _) => lifetime.Cancel();
         SyncKeyBox.Password = syncKey ?? "";
+        SyncUserBox.Text = syncUsername ?? "";
         SyncAddrBox.Text = syncAddresses ?? "";
         SyncStatusText.Text = syncStatus ?? "";
         SelectLevelRadio(autoApproveLevel);
@@ -141,6 +146,7 @@ public partial class GlobalSettingsWindow : Window
         LblSync.Text = Strings.GsSyncTitle;
         SubSync.Text = Strings.GsSyncSub;
         LblSyncKey.Text = Strings.GsSyncKey;
+        LblSyncUser.Text = Strings.GsSyncUser;
         LblSyncAddr.Text = Strings.GsSyncAddr;
         BtnSyncNow.Content = Strings.GsSyncNow;
 
@@ -236,6 +242,8 @@ public partial class GlobalSettingsWindow : Window
 
     private void OnSyncKeyChanged(object sender, RoutedEventArgs e) => setSyncKey(SyncKeyBox.Password);
 
+    private void OnSyncUserChanged(object sender, TextChangedEventArgs e) => setSyncUsername(SyncUserBox.Text);
+
     private void OnSyncAddrChanged(object sender, TextChangedEventArgs e) => setSyncAddresses(SyncAddrBox.Text);
 
     private async void OnSyncNowClick(object sender, RoutedEventArgs e)
@@ -250,7 +258,7 @@ public partial class GlobalSettingsWindow : Window
         Background = palette.DrawerBg;
         foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardSync, CardProxyCheck, CardDownload, CardCredentials, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblSync, LblSyncKey, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
+        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblSync, LblSyncKey, LblSyncUser, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
             title.Foreground = palette.Foreground;
         foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
             sub.Foreground = palette.MutedText;

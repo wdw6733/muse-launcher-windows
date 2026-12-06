@@ -9,7 +9,7 @@ namespace MuseLauncher;
 /// <summary>
 /// NAS 同步传输（普通 HTTP PUT/GET，WebDAV 风格）。
 /// 基地址按配置顺序逐个尝试，第一个能连通的即为本轮端点（用户可在设置里填同一台 NAS 的多个入口）。
-/// Basic Auth：用户名固定 muse，密码 = 同步口令。
+/// Basic Auth：用户名取同步设置（AccountsStore.GetSyncUsername，未填回退 muse），密码 = 同步口令。
 /// </summary>
 internal sealed class SyncHttpClient : IDisposable
 {
@@ -17,7 +17,7 @@ internal sealed class SyncHttpClient : IDisposable
     private readonly HttpClient http;
     private readonly IReadOnlyList<string> bases;
 
-    public SyncHttpClient(IReadOnlyList<string> baseAddresses, string passphrase)
+    public SyncHttpClient(IReadOnlyList<string> baseAddresses, string username, string passphrase)
     {
         bases = baseAddresses
             .Select(address => (address ?? "").Trim().TrimEnd('/'))
@@ -25,7 +25,7 @@ internal sealed class SyncHttpClient : IDisposable
                               || address.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             .ToList();
         http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-        var token = Convert.ToBase64String(Encoding.UTF8.GetBytes("muse:" + passphrase));
+        var token = Convert.ToBase64String(Encoding.UTF8.GetBytes(username + ":" + passphrase));
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", token);
     }
 

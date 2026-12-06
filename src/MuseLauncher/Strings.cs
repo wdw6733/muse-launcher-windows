@@ -206,6 +206,7 @@ public static class Strings
     public static string GsSyncTitle => T(nameof(GsSyncTitle));
     public static string GsSyncSub => T(nameof(GsSyncSub));
     public static string GsSyncKey => T(nameof(GsSyncKey));
+    public static string GsSyncUser => T(nameof(GsSyncUser));
     public static string GsSyncAddr => T(nameof(GsSyncAddr));
     public static string GsSyncNow => T(nameof(GsSyncNow));
     public static string GsSyncStatusNever => T(nameof(GsSyncStatusNever));
@@ -588,6 +589,7 @@ public static class Strings
         [nameof(GsSyncTitle)] = "NAS 账号同步",
         [nameof(GsSyncSub)] = "账号列表与登录 CK 加密同步到家里 NAS，手机与电脑自动对齐；同步口令同时用作加密口令和 NAS 传输密码，两端必须填一致。",
         [nameof(GsSyncKey)] = "同步口令",
+        [nameof(GsSyncUser)] = "同步用户名（留空则用 muse）",
         [nameof(GsSyncAddr)] = "NAS 地址（逗号分隔，按顺序尝试）",
         [nameof(GsSyncNow)] = "立即同步",
         [nameof(GsSyncStatusNever)] = "尚未同步",
@@ -967,6 +969,7 @@ public static class Strings
         [nameof(GsSyncTitle)] = "NAS Account Sync",
         [nameof(GsSyncSub)] = "Encrypts and syncs the account list and login cookies to your home NAS so phone and PC stay aligned. The passphrase doubles as the encryption key and the NAS transfer password; it must match on both ends.",
         [nameof(GsSyncKey)] = "Sync passphrase",
+        [nameof(GsSyncUser)] = "Sync username (blank = muse)",
         [nameof(GsSyncAddr)] = "NAS addresses (comma separated, tried in order)",
         [nameof(GsSyncNow)] = "Sync now",
         [nameof(GsSyncStatusNever)] = "Never synced",

@@ -373,6 +373,20 @@ public sealed class AccountsStore
     public string GetSyncKey() { lock (gate) return prefs.GetString("syncKey", "") ?? ""; }
     public void SetSyncKey(string? key) { lock (gate) prefs.PutString("syncKey", (key ?? "").Trim()); }
 
+    /// <summary>NAS 传输 Basic Auth 用户名默认值：从未存过用户名（或存了空）时回退此值，保证老用户升级后连接行为与写死时完全一致。</summary>
+    public const string DefaultSyncUsername = "muse";
+
+    /// <summary>同步用户名（NAS 传输 Basic Auth 用）：存了就用存的（去空白后非空），未存/存空回退 DefaultSyncUsername。</summary>
+    public string GetSyncUsername()
+    {
+        lock (gate)
+        {
+            var stored = (prefs.GetString("syncUsername", "") ?? "").Trim();
+            return stored.Length > 0 ? stored : DefaultSyncUsername;
+        }
+    }
+    public void SetSyncUsername(string? username) { lock (gate) prefs.PutString("syncUsername", (username ?? "").Trim()); }
+
     public string GetSyncAddresses() { lock (gate) return prefs.GetString("syncAddresses", DefaultSyncAddresses) ?? DefaultSyncAddresses; }
     public void SetSyncAddresses(string? addresses) { lock (gate) prefs.PutString("syncAddresses", (addresses ?? "").Trim()); }
 
