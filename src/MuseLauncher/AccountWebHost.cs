@@ -33,6 +33,7 @@ public sealed class AccountWebHost : IAsyncDisposable
     private bool? syncedProbeEnabled;
     private bool backgroundEnabled;
     private bool? syncedBackgroundEnabled;
+    private bool scrollRescueSynced;
     private bool backgroundVisualActive;
     private bool? syncedThemeCookieDark;
     private int activeDownloads;
@@ -239,12 +240,14 @@ public sealed class AccountWebHost : IAsyncDisposable
                 syncedAutoApproveLevel = -1;
                 syncedProbeEnabled = null;
                 syncedBackgroundEnabled = null;
+                scrollRescueSynced = false;
                 _ = syncedThemeCookieDark == isDarkTheme
                     ? SyncThemeDomOnlyAsync(isDarkTheme)
                     : ApplyThemeAsync(isDarkTheme, syncDom: true);
                 if (autoApproveLevel > AutoApproveHelper.LevelOff) _ = ApplyAutoApproveLevelAsync(autoApproveLevel);
                 if (ProbeEnabled) _ = ApplyTaskBoardAsync(taskBoardEnabled);
                 _ = ApplyBackgroundAsync();
+                _ = ApplyScrollRescueAsync();
             }
             NavigationCompleted?.Invoke(this, success, ErrorMessage);
         };
@@ -507,6 +510,27 @@ public sealed class AccountWebHost : IAsyncDisposable
     {
         backgroundEnabled = enabled;
         _ = ApplyBackgroundAsync();
+    }
+
+    /// <summary>
+    /// 面板滚动救援（常开、无开关）：抽屉式面板被 Radix 滚动锁在事件层吃掉滚轮/手势，
+    /// 注入脚本打标弹层后按滚轮增量/手指位移直接驱动其滚动容器的 scrollTop（见 PanelScrollRescue）。
+    /// 脚本本身幂等，导航后新文档需重注，故 NavigationCompleted 里把 scrollRescueSynced 复位再同步。
+    /// </summary>
+    public async Task ApplyScrollRescueAsync()
+    {
+        if (disposing || IsSuspended || Control.CoreWebView2 == null) return;
+        if (!MuseUrlHelper.IsMusePage(Control.CoreWebView2.Source)) return;
+        if (scrollRescueSynced) return;
+        try
+        {
+            await Control.CoreWebView2.ExecuteScriptAsync(PanelScrollRescue.BuildRescueScript());
+            scrollRescueSynced = true;
+        }
+        catch (Exception ex)
+        {
+            Log.I("MuseScrollRescue", $"sync failed id={AccountId} type={ex.GetType().Name}");
+        }
     }
 
     /// <summary>控件底色透明开关：仅当前台账号且有背景图时透明，露出 WebContainer 下方的背景层。</summary>
