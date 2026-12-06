@@ -21,6 +21,12 @@ public partial class GlobalSettingsWindow : Window
     private readonly Action<string> setSyncKey;
     private readonly Action<string> setSyncAddresses;
     private readonly Func<Task<string>> syncNow;
+    private readonly Func<IReadOnlyList<Account>> getAccounts;
+    private readonly CancellationTokenSource lifetime = new();
+    private bool proxyChecking;
+    private List<ProxyCheckRowData>? activeProxyRows;
+    private int proxyCheckDone;
+    private int proxyCheckTotal;
     private readonly bool hasUpdate;
     private readonly string currentVersion;
     private bool isDarkTheme;
@@ -57,8 +63,10 @@ public partial class GlobalSettingsWindow : Window
         Func<bool> toggleSync,
         Action<string> setSyncKey,
         Action<string> setSyncAddresses,
-        Func<Task<string>> syncNow)
+        Func<Task<string>> syncNow,
+        Func<IReadOnlyList<Account>> getAccounts)
     {
+        this.getAccounts = getAccounts;
         this.isDarkTheme = isDarkTheme;
         currentLanguagePref = LanguageHelper.Normalize(languagePref);
         this.taskBoardEnabled = taskBoardEnabled;
@@ -84,6 +92,7 @@ public partial class GlobalSettingsWindow : Window
 
         InitializeComponent();
         MaxHeight = SystemParameters.WorkArea.Height * 0.95;
+        Closed += (_, _) => lifetime.Cancel();
         SyncKeyBox.Password = syncKey ?? "";
         SyncAddrBox.Text = syncAddresses ?? "";
         SyncStatusText.Text = syncStatus ?? "";
@@ -135,6 +144,10 @@ public partial class GlobalSettingsWindow : Window
         LblSyncAddr.Text = Strings.GsSyncAddr;
         BtnSyncNow.Content = Strings.GsSyncNow;
 
+        LblProxyCheck.Text = Strings.GsProxyCheckTitle;
+        SubProxyCheck.Text = Strings.GsProxyCheckSub;
+        BtnProxyCheck.Content = Strings.GsProxyCheckStart;
+
         LblDownload.Text = Strings.GsDownloadTitle;
         BtnResetDir.Content = Strings.GsDownloadReset;
         BtnPickDir.Content = Strings.GsDownloadPick;
@@ -176,6 +189,9 @@ public partial class GlobalSettingsWindow : Window
             ? Strings.F(nameof(Strings.GsUpdateSubHasUpdateFmt), currentVersion)
             : Strings.F(nameof(Strings.GsUpdateSubCurrentFmt), currentVersion);
         BtnCheckUpdate.Content = hasUpdate ? Strings.GsUpdateBtnView : Strings.GsUpdateBtnCheck;
+
+        RenderProxyResults();
+        RefreshProxySummary();
     }
 
     private void RefreshLanguageButtonsVisual()
@@ -232,13 +248,13 @@ public partial class GlobalSettingsWindow : Window
     private void ApplyTheme()
     {
         Background = palette.DrawerBg;
-        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardSync, CardDownload, CardCredentials, CardUpdate })
+        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardSync, CardProxyCheck, CardDownload, CardCredentials, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblSync, LblSyncKey, LblSyncAddr, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
+        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblSync, LblSyncKey, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
             title.Foreground = palette.Foreground;
-        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubSync, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
+        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
             sub.Foreground = palette.MutedText;
-        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnSyncNow })
+        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnSyncNow, BtnProxyCheck })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
@@ -339,4 +355,208 @@ public partial class GlobalSettingsWindow : Window
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    // ---------- 全局代理检测 ----------
+
+    private static readonly Brush ProxyOkBrush = new SolidColorBrush(Color.FromRgb(0x4C, 0xC3, 0x7A));
+    private static readonly Brush ProxyFailBrush = new SolidColorBrush(Color.FromRgb(0xE0, 0x6C, 0x6C));
+    private const int ProxyCheckConcurrency = 5;
+
+    private async void OnProxyCheckClick(object sender, RoutedEventArgs e)
+    {
+        if (proxyChecking) return;
+        var accounts = getAccounts();
+        proxyChecking = true;
+        BtnProxyCheck.IsEnabled = false;
+        var rows = accounts.Select(account => new ProxyCheckRowData
+        {
+            AccountName = account.Name,
+            Mode = account.ProxyMode,
+        }).ToList();
+        activeProxyRows = rows;
+        proxyCheckDone = 0;
+        proxyCheckTotal = accounts.Count * 2;
+        RenderProxyResults();
+        RefreshProxySummary();
+        using var gate = new SemaphoreSlim(ProxyCheckConcurrency);
+        var jobs = new List<Task>();
+        for (var index = 0; index < accounts.Count; index++)
+        {
+            var account = accounts[index];
+            var row = rows[index];
+            var (home, outside) = ProxyResolver.Slots(account);
+            jobs.Add(ProbeOneAsync(gate, home, result => row.Home = result));
+            jobs.Add(ProbeOneAsync(gate, outside, result => row.Outside = result));
+        }
+        try { await Task.WhenAll(jobs); }
+        catch (OperationCanceledException) { /* 窗口已关闭 */ }
+        if (!lifetime.IsCancellationRequested)
+        {
+            ProxyCheckCache.Rows = rows;
+            ProxyCheckCache.CheckedAt = DateTimeOffset.Now;
+            activeProxyRows = null;
+            proxyChecking = false;
+            BtnProxyCheck.IsEnabled = true;
+            RenderProxyResults();
+            RefreshProxySummary();
+        }
+    }
+
+    private async Task ProbeOneAsync(SemaphoreSlim gate, string address, Action<ProxyHealthResult> apply)
+    {
+        await gate.WaitAsync(lifetime.Token);
+        try
+        {
+            var result = await ProxyHealthProbe.ProbeAsync(address, lifetime.Token);
+            apply(result);
+        }
+        finally
+        {
+            gate.Release();
+            Interlocked.Increment(ref proxyCheckDone);
+            if (!lifetime.IsCancellationRequested)
+            {
+                RenderProxyResults();
+                RefreshProxySummary();
+            }
+        }
+    }
+
+    private void RefreshProxySummary()
+    {
+        if (proxyChecking)
+        {
+            ProxyCheckSummary.Text = Strings.F(nameof(Strings.GsProxyCheckProgressFmt), proxyCheckDone, proxyCheckTotal);
+            return;
+        }
+        var rows = activeProxyRows ?? ProxyCheckCache.Rows;
+        if (rows == null)
+        {
+            ProxyCheckSummary.Text = "";
+            return;
+        }
+        var configured = 0;
+        var usable = 0;
+        foreach (var row in rows)
+        {
+            foreach (var result in new[] { row.Home, row.Outside })
+            {
+                if (result == null || result.Status == ProxyHealthStatus.NotConfigured) continue;
+                configured++;
+                if (result.Status == ProxyHealthStatus.Ok) usable++;
+            }
+        }
+        var text = Strings.F(nameof(Strings.GsProxyCheckSummaryFmt), usable, configured);
+        if (ProxyCheckCache.CheckedAt is { } at)
+            text += " · " + Strings.F(nameof(Strings.GsProxyCheckLastFmt), at.ToLocalTime().ToString("HH:mm"));
+        ProxyCheckSummary.Text = text;
+    }
+
+    private void RenderProxyResults()
+    {
+        ProxyCheckPanel.Children.Clear();
+        var rows = activeProxyRows ?? ProxyCheckCache.Rows;
+        if (rows == null || rows.Count == 0) return;
+
+        var header = CreateProxyRowGrid();
+        AddProxyCell(header, 0, Strings.GsProxyCheckColAccount, palette.MutedText, bold: true);
+        AddProxyCell(header, 1, Strings.GsProxyCheckColHome, palette.MutedText, bold: true);
+        AddProxyCell(header, 2, Strings.GsProxyCheckColOutside, palette.MutedText, bold: true);
+        AddProxyCell(header, 3, Strings.GsProxyCheckColEffective, palette.MutedText, bold: true);
+        ProxyCheckPanel.Children.Add(header);
+
+        foreach (var row in rows)
+        {
+            var grid = CreateProxyRowGrid();
+            AddProxyCell(grid, 0, row.AccountName, palette.Foreground, bold: false);
+            AddProxyCell(grid, 1, ProxyCellText(row.Home), ProxyCellBrush(row.Home), bold: false);
+            AddProxyCell(grid, 2, ProxyCellText(row.Outside), ProxyCellBrush(row.Outside), bold: false);
+            var effective = ProxyHealthProbe.EffectiveSource(row.Mode, row.Home, row.Outside);
+            AddProxyCell(grid, 3, effective switch
+            {
+                ProxySource.Home => Strings.GsProxyCheckColHome,
+                ProxySource.Outside => Strings.GsProxyCheckColOutside,
+                _ => Strings.GsProxyEffectiveDirect,
+            }, palette.Foreground, bold: false);
+            ProxyCheckPanel.Children.Add(grid);
+        }
+    }
+
+    private static Grid CreateProxyRowGrid()
+    {
+        var grid = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+        return grid;
+    }
+
+    private static void AddProxyCell(Grid grid, int column, string text, Brush brush, bool bold)
+    {
+        var block = new TextBlock
+        {
+            Text = text,
+            Foreground = brush,
+            FontSize = 11.5,
+            FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 6, 0),
+        };
+        Grid.SetColumn(block, column);
+        grid.Children.Add(block);
+    }
+
+    private Brush ProxyCellBrush(ProxyHealthResult? result) => result?.Status switch
+    {
+        ProxyHealthStatus.Ok => ProxyOkBrush,
+        ProxyHealthStatus.Failed => ProxyFailBrush,
+        _ => palette.MutedText,
+    };
+
+    private string ProxyCellText(ProxyHealthResult? result)
+    {
+        if (result == null) return Strings.GsProxyCheckPending;
+        return result.Status switch
+        {
+            ProxyHealthStatus.NotConfigured => Strings.GsProxyCheckNotConfigured,
+            ProxyHealthStatus.Ok => ProxyOkText(result),
+            _ => "✗ " + ProxyFailureText(result),
+        };
+    }
+
+    private static string ProxyOkText(ProxyHealthResult result)
+    {
+        var text = Strings.F(nameof(Strings.GsProxyCheckOkFmt), result.LatencyMs);
+        if (result.Ip.Length > 0) text += " · " + result.Ip;
+        if (result.Location.Length > 0) text += " · " + result.Location;
+        return text;
+    }
+
+    private static string ProxyFailureText(ProxyHealthResult result) => result.Failure switch
+    {
+        ProxyHealthFailure.Timeout => Strings.GsProxyFailTimeout,
+        ProxyHealthFailure.AuthFailed => Strings.GsProxyFailAuth,
+        ProxyHealthFailure.InvalidAddress => Strings.GsProxyFailInvalid,
+        ProxyHealthFailure.HttpError => Strings.F(nameof(Strings.GsProxyFailHttpFmt), result.HttpStatusCode),
+        ProxyHealthFailure.Unreachable => Strings.GsProxyFailUnreachable,
+        _ => Strings.GsProxyFailUnknown,
+    };
+}
+
+/// <summary>一行账号的代理检测结果（检测中 Home/Outside 为 null 表示待检测）。</summary>
+internal sealed class ProxyCheckRowData
+{
+    public string AccountName { get; set; } = "";
+    public ProxyMode Mode { get; set; } = ProxyMode.Auto;
+    public ProxyHealthResult? Home { get; set; }
+    public ProxyHealthResult? Outside { get; set; }
+}
+
+/// <summary>全局代理检测的最近一次完整结果（进程内保留，设置窗重开不丢；下一次检测覆盖）。</summary>
+internal static class ProxyCheckCache
+{
+    public static List<ProxyCheckRowData>? Rows { get; set; }
+    public static DateTimeOffset? CheckedAt { get; set; }
 }

@@ -864,7 +864,8 @@ public partial class MainWindow : Window
             toggleSync: ToggleSyncEnabled,
             setSyncKey: key => store.SetSyncKey(key),
             setSyncAddresses: addresses => store.SetSyncAddresses(addresses),
-            syncNow: SyncNowAsync)
+            syncNow: SyncNowAsync,
+            getAccounts: () => store.All())
         { Owner = this };
         dialog.ShowDialog();
     }

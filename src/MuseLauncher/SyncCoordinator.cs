@@ -226,12 +226,15 @@ internal sealed class SyncCoordinator
         var remoteById = remotePayload.Accounts.ToDictionary(record => record.Id, StringComparer.Ordinal);
 
         // ---- 3. 合并 ----
-        var merged = SyncMerger.Merge(localPayload, remotePayload, deviceId, now);
+        var mergeReport = SyncMerger.MergeWithReport(localPayload, remotePayload, deviceId, now);
+        var merged = mergeReport.Payload;
         var mergedById = merged.Accounts.ToDictionary(record => record.Id, StringComparer.Ordinal);
 
         // ---- 4. 应用到本地 ----
         var applied = false;
         var notes = new List<string>();
+        foreach (var duplicateName in mergeReport.MergedDuplicateNames)
+            notes.Add(Strings.F(nameof(Strings.SyncDedupedFmt), duplicateName));
         var bySyncId = accounts.ToDictionary(account => account.SyncId, StringComparer.Ordinal);
         foreach (var record in merged.Accounts)
         {

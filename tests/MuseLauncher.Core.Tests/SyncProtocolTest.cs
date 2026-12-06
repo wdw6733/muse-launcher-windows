@@ -207,6 +207,91 @@ public class SyncProtocolTest
         Assert.Equal(1000, merged.UpdatedAt);
     }
 
+    // ---------- 防重复合并（两端各建一份同一账号） ----------
+
+    private static SyncAccountRecord DupRec(string id, long updatedAt, string name, string home, string outside) => new()
+    {
+        Id = id, Name = name, UpdatedAt = updatedAt, ProxyHome = home, ProxyOutside = outside,
+    };
+
+    [Fact]
+    public void Dedupe_SameNameSameProxies_MergesIntoNewerAndTombstonesOther()
+    {
+        var local = Payload(DupRec("win", 100, "Worker_02", "http://h:1", "http://o:2"));
+        var remote = Payload(DupRec("phone", 200, "Worker_02", "http://h:1", "http://o:2"));
+        var report = SyncMerger.MergeWithReport(local, remote, "dev", 5000);
+        Assert.Equal(new[] { "Worker_02" }, report.MergedDuplicateNames.ToArray());
+        Assert.Equal(2, report.Payload.Accounts.Count);
+        var survivor = Assert.Single(report.Payload.Accounts, record => !record.Deleted);
+        Assert.Equal("phone", survivor.Id); // updatedAt 较新者保留 id
+        Assert.Equal(200, survivor.UpdatedAt);
+        var tombstone = Assert.Single(report.Payload.Accounts, record => record.Deleted);
+        Assert.Equal("win", tombstone.Id);
+        Assert.Equal(5000, tombstone.UpdatedAt); // 墓碑时间盖为合并时刻
+    }
+
+    [Fact]
+    public void Dedupe_SameNameDifferentProxy_NoMerge()
+    {
+        var local = Payload(DupRec("a", 100, "Same", "http://h:1", ""));
+        var remote = Payload(DupRec("b", 200, "Same", "http://h:9", ""));
+        var report = SyncMerger.MergeWithReport(local, remote, "dev", 5000);
+        Assert.Empty(report.MergedDuplicateNames);
+        Assert.Equal(2, report.Payload.Accounts.Count(record => !record.Deleted));
+    }
+
+    [Fact]
+    public void Dedupe_DifferentNameSameProxy_NoMerge()
+    {
+        var local = Payload(DupRec("a", 100, "One", "http://h:1", "http://o:2"));
+        var remote = Payload(DupRec("b", 200, "Two", "http://h:1", "http://o:2"));
+        var report = SyncMerger.MergeWithReport(local, remote, "dev", 5000);
+        Assert.Empty(report.MergedDuplicateNames);
+        Assert.Equal(2, report.Payload.Accounts.Count(record => !record.Deleted));
+    }
+
+    [Fact]
+    public void Dedupe_NameCaseSensitive_NoMerge()
+    {
+        var local = Payload(DupRec("a", 100, "Worker", "http://h:1", ""));
+        var remote = Payload(DupRec("b", 200, "worker", "http://h:1", ""));
+        var report = SyncMerger.MergeWithReport(local, remote, "dev", 5000);
+        Assert.Empty(report.MergedDuplicateNames);
+        Assert.Equal(2, report.Payload.Accounts.Count(record => !record.Deleted));
+    }
+
+    [Fact]
+    public void Dedupe_SurvivorKeepsNewerCkFromLoser()
+    {
+        var localRec = DupRec("a", 300, "Dup", "http://h:1", "");
+        localRec.Ck = "hatch_sess=old"; localRec.CkUpdatedAt = 100;
+        var remoteRec = DupRec("b", 200, "Dup", "http://h:1", "");
+        remoteRec.Ck = "hatch_sess=new"; remoteRec.CkUpdatedAt = 900;
+        var report = SyncMerger.MergeWithReport(Payload(localRec), Payload(remoteRec), "dev", 5000);
+        var survivor = Assert.Single(report.Payload.Accounts, record => !record.Deleted);
+        Assert.Equal("a", survivor.Id);                    // 字段时间戳新者是幸存者
+        Assert.Equal("hatch_sess=new", survivor.Ck);       // CK 仍按 ckUpdatedAt 从组内取新
+        Assert.Equal(900, survivor.CkUpdatedAt);
+        Assert.Equal(300, survivor.UpdatedAt);
+        var tombstone = Assert.Single(report.Payload.Accounts, record => record.Deleted);
+        Assert.Equal("b", tombstone.Id);
+    }
+
+    [Fact]
+    public void Dedupe_ExistingTombstonesUntouched()
+    {
+        var dead = DupRec("dead", 50, "Worker_02", "http://h:1", "http://o:2");
+        dead.Deleted = true;
+        var local = Payload(DupRec("win", 100, "Worker_02", "http://h:1", "http://o:2"), dead);
+        var remote = Payload(DupRec("phone", 200, "Worker_02", "http://h:1", "http://o:2"));
+        var report = SyncMerger.MergeWithReport(local, remote, "dev", 5000);
+        // 墓碑不参与分组：存活组仍是 win+phone 两条 → 合并；旧墓碑原样保留。
+        Assert.Equal(new[] { "Worker_02" }, report.MergedDuplicateNames.ToArray());
+        var oldTombstone = report.Payload.Accounts.Single(record => record.Id == "dead");
+        Assert.True(oldTombstone.Deleted);
+        Assert.Equal(50, oldTombstone.UpdatedAt);
+    }
+
     // ---------- 账号顺序（accountOrder / orderUpdatedAt） ----------
 
     private static SyncPayload OrderedPayload(long orderUpdatedAt, params string[] order) => new()

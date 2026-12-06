@@ -171,6 +171,25 @@
             </StackPanel>
         </Border>
 
+        <!-- 全局代理检测 -->
+        <Border x:Name="CardProxyCheck" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+            <StackPanel>
+                <DockPanel LastChildFill="True">
+                    <Button x:Name="BtnProxyCheck" DockPanel.Dock="Right" Content="开始检测" Style="{StaticResource SmallBtn}"
+                            VerticalAlignment="Center" Click="OnProxyCheckClick"/>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                        <TextBlock x:Name="LblProxyCheck" Text="全局代理检测" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="SubProxyCheck"
+                                   Text="逐个测试全部账号的家里 / 外面代理：可用性、延迟与出口 IP / 地区。"
+                                   Foreground="#8A9099" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </DockPanel>
+                <StackPanel x:Name="ProxyCheckPanel" Margin="0,4,0,0"/>
+                <TextBlock x:Name="ProxyCheckSummary" Foreground="#8A9099" FontSize="11.5"
+                           Margin="0,8,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+
         <!-- 下载目录 -->
         <Border x:Name="CardDownload" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
             <DockPanel LastChildFill="True">
