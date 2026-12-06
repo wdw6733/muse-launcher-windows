@@ -207,6 +207,135 @@ public class SyncProtocolTest
         Assert.Equal(1000, merged.UpdatedAt);
     }
 
+    // ---------- 账号顺序（accountOrder / orderUpdatedAt） ----------
+
+    private static SyncPayload OrderedPayload(long orderUpdatedAt, params string[] order) => new()
+    {
+        DeviceId = "dev",
+        AccountOrder = order.ToList(),
+        OrderUpdatedAt = orderUpdatedAt,
+    };
+
+    [Fact]
+    public void PayloadJson_OrderFields_RoundTrip()
+    {
+        var payload = OrderedPayload(4242, "acc-b", "acc-a");
+        payload.Accounts.Add(Rec("acc-a", 1));
+        var json = SyncPayloadCodec.ToJson(payload);
+        Assert.Contains("\"accountOrder\"", json);
+        Assert.Contains("\"orderUpdatedAt\"", json);
+        var back = SyncPayloadCodec.FromJson(json);
+        Assert.Equal(new[] { "acc-b", "acc-a" }, back.AccountOrder!.ToArray());
+        Assert.Equal(4242, back.OrderUpdatedAt);
+    }
+
+    [Fact]
+    public void PayloadJson_NoOrder_OmitsFieldsAndParsesAsAbsent()
+    {
+        var json = SyncPayloadCodec.ToJson(Payload(Rec("a", 1)));
+        Assert.DoesNotContain("accountOrder", json);
+        Assert.DoesNotContain("orderUpdatedAt", json);
+        var back = SyncPayloadCodec.FromJson(json);
+        Assert.Null(back.AccountOrder);
+        Assert.Equal(0, back.OrderUpdatedAt);
+
+        // 旧文档（安卓旧版/历史文件）无顺序字段：按未提供处理，不报错。
+        var legacy = SyncPayloadCodec.FromJson("{\"version\":1,\"deviceId\":\"x\",\"updatedAt\":5,\"accounts\":[]}");
+        Assert.Null(legacy.AccountOrder);
+        Assert.Equal(0, legacy.OrderUpdatedAt);
+    }
+
+    [Fact]
+    public void Merge_OrderFromNewerOrderUpdatedAt()
+    {
+        var local = OrderedPayload(100, "a", "b");
+        var remote = OrderedPayload(200, "b", "a");
+        var merged = SyncMerger.Merge(local, remote, "dev", 1000);
+        Assert.Equal(new[] { "b", "a" }, merged.AccountOrder!.ToArray());
+        Assert.Equal(200, merged.OrderUpdatedAt);
+    }
+
+    [Fact]
+    public void Merge_OrderLocalNewerWins_AndTieKeepsLocal()
+    {
+        var local = OrderedPayload(300, "b", "a");
+        var remote = OrderedPayload(200, "a", "b");
+        var merged = SyncMerger.Merge(local, remote, "dev", 1000);
+        Assert.Equal(new[] { "b", "a" }, merged.AccountOrder!.ToArray());
+        Assert.Equal(300, merged.OrderUpdatedAt);
+
+        var tie = SyncMerger.Merge(OrderedPayload(200, "a", "b"), OrderedPayload(200, "b", "a"), "dev", 1000);
+        Assert.Equal(new[] { "a", "b" }, tie.AccountOrder!.ToArray());
+    }
+
+    [Fact]
+    public void Merge_OrderOneSideAbsent_TimestampDecides()
+    {
+        // 本地未提供（旧版），远端提供且时间戳更新 → 采用远端顺序。
+        var merged = SyncMerger.Merge(Payload(), OrderedPayload(50, "x", "y"), "dev", 1000);
+        Assert.Equal(new[] { "x", "y" }, merged.AccountOrder!.ToArray());
+        Assert.Equal(50, merged.OrderUpdatedAt);
+
+        // 双方都未提供 → 保持未提供。
+        var none = SyncMerger.Merge(Payload(), Payload(), "dev", 1000);
+        Assert.Null(none.AccountOrder);
+        Assert.Equal(0, none.OrderUpdatedAt);
+    }
+
+    [Fact]
+    public void ApplyOrder_MissingAppended_UnknownAndTombstoneIgnored()
+    {
+        var existing = new[] { "a", "b", "c" };
+        // 顺序只提 c、a：b 按原相对顺序追加尾部。
+        Assert.Equal(new[] { "c", "a", "b" }, SyncMerger.ApplyAccountOrder(existing, new[] { "c", "a" }).ToArray());
+        // 顺序里含已删除 id（gone）与重复 id：忽略未知、重复只取首次。
+        Assert.Equal(new[] { "b", "a", "c" }, SyncMerger.ApplyAccountOrder(existing, new[] { "gone", "b", "b", "a" }).ToArray());
+        // 未提供顺序 → 原样返回。
+        Assert.Equal(existing, SyncMerger.ApplyAccountOrder(existing, null).ToArray());
+        // 空顺序 → 原样返回。
+        Assert.Equal(existing, SyncMerger.ApplyAccountOrder(existing, Array.Empty<string>()).ToArray());
+    }
+
+    private sealed class MemoryKv : IKeyValueStore
+    {
+        public readonly Dictionary<string, object?> Data = new();
+        public string? GetString(string key, string? fallback) => Data.TryGetValue(key, out var value) && value is string s ? s : fallback;
+        public long GetLong(string key, long fallback) => Data.TryGetValue(key, out var value) && value is long l ? l : fallback;
+        public bool GetBoolean(string key, bool fallback) => Data.TryGetValue(key, out var value) && value is bool b ? b : fallback;
+        public void PutAll(IReadOnlyDictionary<string, object?> values)
+        {
+            foreach (var (key, value) in values) Data[key] = value;
+        }
+        public void PutString(string key, string? value) => PutAll(new Dictionary<string, object?> { [key] = value });
+        public void PutLong(string key, long value) => PutAll(new Dictionary<string, object?> { [key] = value });
+        public void PutBoolean(string key, bool value) => PutAll(new Dictionary<string, object?> { [key] = value });
+    }
+
+    [Fact]
+    public void Store_ReorderBySyncIds_AppliesAppendsAndReportsChange()
+    {
+        var kv = new MemoryKv();
+        var accounts = new List<Account>
+        {
+            new(1, "one") { SyncId = "s-1" },
+            new(2, "two") { SyncId = "s-2" },
+            new(3, "three") { SyncId = "s-3" },
+        };
+        kv.Data["list"] = AccountJsonCodec.ToJson(accounts);
+        var store = new AccountsStore(kv);
+
+        // 远端顺序只给了 s-3、s-1 和一个已删除的 s-gone：s-2 追加尾部，s-gone 忽略。
+        Assert.True(store.ReorderBySyncIds(new[] { "s-3", "s-gone", "s-1" }));
+        Assert.Equal(new[] { "three", "one", "two" }, store.All().Select(account => account.Name).ToArray());
+
+        // 顺序无变化 → 返回 false 且不重复落盘。
+        Assert.False(store.ReorderBySyncIds(new[] { "s-3", "s-1", "s-2" }));
+
+        // 顺序时间戳存取。
+        store.SetSyncOrderUpdatedAt(777);
+        Assert.Equal(777, new AccountsStore(kv).GetSyncOrderUpdatedAt());
+    }
+
     // ---------- 本地编解码新增字段 ----------
 
     [Fact]

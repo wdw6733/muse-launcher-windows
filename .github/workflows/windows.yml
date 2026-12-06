@@ -1,4 +1,6 @@
 name: Build Windows
+permissions:
+  contents: write
 on:
   push:
     branches: [main]
@@ -20,3 +22,19 @@ jobs:
         with:
           name: muse-launcher-windows
           path: publish/release-win-x64
+      - name: Package release zip
+        shell: pwsh
+        run: Compress-Archive -Path publish/release-win-x64/* -DestinationPath muse-launcher-windows.zip -Force
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $raw = Get-Content src/MuseLauncher/MuseLauncher.csproj -Raw
+          if ($raw -notmatch '<Version>([^<]+)</Version>') { throw 'Version not found in csproj' }
+          $tag = 'v' + $Matches[1]
+          gh release upload $tag muse-launcher-windows.zip --clobber
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag muse-launcher-windows.zip --title "Muse Launcher Windows $tag" --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw 'gh release publish failed' }
+          }

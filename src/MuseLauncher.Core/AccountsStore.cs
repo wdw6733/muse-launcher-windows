@@ -402,4 +402,30 @@ public sealed class AccountsStore
     /// <summary>本地同步状态 JSON（SyncLocalState：已知 CK/背景指纹 + 墓碑）。</summary>
     public string GetSyncLocalStateJson() { lock (gate) return prefs.GetString("syncLocalState", "") ?? ""; }
     public void SetSyncLocalStateJson(string? json) { lock (gate) prefs.PutString("syncLocalState", json ?? ""); }
+
+    /// <summary>本地账号顺序最后一次变更时间（毫秒）：本地拖动时盖当前时间，同步应用远端顺序时改为胜出方的时间戳。</summary>
+    public long GetSyncOrderUpdatedAt() { lock (gate) return prefs.GetLong("syncOrderUpdatedAt", 0); }
+    public void SetSyncOrderUpdatedAt(long unixMs) { lock (gate) prefs.PutLong("syncOrderUpdatedAt", unixMs); }
+
+    /// <summary>
+    /// 按同步顺序（syncId 序列）重排本地账号：顺序里没有的账号按原相对顺序追加尾部，未知 id 忽略。
+    /// 顺序无变化时不落盘并返回 false。
+    /// </summary>
+    public bool ReorderBySyncIds(IReadOnlyList<string> orderedSyncIds)
+    {
+        lock (gate)
+        {
+            var currentIds = accounts.Where(account => account.SyncId.Length > 0).Select(account => account.SyncId).ToList();
+            var reorderedIds = SyncMerger.ApplyAccountOrder(currentIds, orderedSyncIds);
+            if (reorderedIds.SequenceEqual(currentIds)) return false;
+            var bySyncId = new Dictionary<string, Account>(StringComparer.Ordinal);
+            foreach (var account in accounts)
+                if (account.SyncId.Length > 0) bySyncId[account.SyncId] = account;
+            var candidate = new List<Account>();
+            foreach (var id in reorderedIds) candidate.Add(bySyncId[id].Clone());
+            candidate.AddRange(accounts.Where(account => account.SyncId.Length == 0).Select(account => account.Clone()));
+            Persist(candidate, nextId, currentId);
+            return true;
+        }
+    }
 }

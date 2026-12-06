@@ -1038,8 +1038,10 @@ public partial class MainWindow : Window
 
     private void ShowUpdateDialog(AppUpdateHelper.ReleaseInfo release)
     {
+        // 更新包下载到暂存目录（%TEMP%），一键更新流程在那里解压部署，不占用用户的下载目录。
+        Directory.CreateDirectory(UpdateApplier.StagingDirectory);
         var dialog = new UpdateDialogWindow(
-            release, UpdateService.CurrentVersion, GetActiveAccountProxy(), store.GetDownloadDirectory(), palette)
+            release, UpdateService.CurrentVersion, GetActiveAccountProxy(), UpdateApplier.StagingDirectory, palette)
         { Owner = this };
         dialog.ShowDialog();
     }

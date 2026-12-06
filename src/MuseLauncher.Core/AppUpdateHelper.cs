@@ -9,9 +9,9 @@ namespace MuseLauncher.Core;
 public static class AppUpdateHelper
 {
     public const string ReleasesApiUrl =
-        "https://api.github.com/repos/seekstars306/muse-launcher-windows/releases/latest";
+        "https://api.github.com/repos/wdw6733/muse-launcher-windows/releases/latest";
     public const string ReleasesWebUrl =
-        "https://github.com/seekstars306/muse-launcher-windows/releases/latest";
+        "https://github.com/wdw6733/muse-launcher-windows/releases/latest";
     public static readonly long AutoCheckIntervalMs = (long)TimeSpan.FromHours(24).TotalMilliseconds;
 
     public sealed record ReleaseInfo(
@@ -105,6 +105,7 @@ public static class AppUpdateHelper
                     var score = 1;
                     if (lower.Contains("win-x64")) score += 3;
                     if (lower.StartsWith("muselauncher")) score += 2;
+                    if (lower.Contains("muse-launcher")) score += 2;
                     if (score > bestScore)
                     {
                         bestScore = score;

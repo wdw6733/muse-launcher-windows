@@ -374,6 +374,10 @@ public static class Strings
     public static string UpdateDefaultNotes => T(nameof(UpdateDefaultNotes));
     public static string UpdateBtnLater => T(nameof(UpdateBtnLater));
     public static string UpdateBtnDownload => T(nameof(UpdateBtnDownload));
+    public static string UpdateBtnInstallNow => T(nameof(UpdateBtnInstallNow));
+    public static string UpdateExtracting => T(nameof(UpdateExtracting));
+    public static string UpdateRestarting => T(nameof(UpdateRestarting));
+    public static string UpdateApplyFailedPrefix => T(nameof(UpdateApplyFailedPrefix));
     public static string UpdateBtnCancelDownload => T(nameof(UpdateBtnCancelDownload));
     public static string UpdateBtnOpenWeb => T(nameof(UpdateBtnOpenWeb));
     public static string UpdateBtnOpenFolder => T(nameof(UpdateBtnOpenFolder));
@@ -720,8 +724,12 @@ public static class Strings
         [nameof(UpdateTitleTagFmt)] = "发现新版本 {0}",
         [nameof(UpdateVersionLineFmt)] = "当前版本：v{0}  →  最新版本：v{1}{2}",
         [nameof(UpdateDefaultNotes)] = "包含体验优化与问题修复。",
-        [nameof(UpdateBtnLater)] = "稍后",
+        [nameof(UpdateBtnLater)] = "以后再说",
         [nameof(UpdateBtnDownload)] = "下载安装包",
+        [nameof(UpdateBtnInstallNow)] = "立即更新",
+        [nameof(UpdateExtracting)] = "正在解压更新包…",
+        [nameof(UpdateRestarting)] = "更新已就绪，应用将重启完成更新…",
+        [nameof(UpdateApplyFailedPrefix)] = "更新失败：",
         [nameof(UpdateBtnCancelDownload)] = "取消下载",
         [nameof(UpdateBtnOpenWeb)] = "打开发布页",
         [nameof(UpdateBtnOpenFolder)] = "打开所在目录",
@@ -1070,6 +1078,10 @@ public static class Strings
         [nameof(UpdateDefaultNotes)] = "Includes improvements and bug fixes.",
         [nameof(UpdateBtnLater)] = "Later",
         [nameof(UpdateBtnDownload)] = "Download Package",
+        [nameof(UpdateBtnInstallNow)] = "Update Now",
+        [nameof(UpdateExtracting)] = "Extracting update package…",
+        [nameof(UpdateRestarting)] = "Update ready. The app will restart to finish updating…",
+        [nameof(UpdateApplyFailedPrefix)] = "Update failed: ",
         [nameof(UpdateBtnCancelDownload)] = "Cancel Download",
         [nameof(UpdateBtnOpenWeb)] = "Open Release Page",
         [nameof(UpdateBtnOpenFolder)] = "Open Folder",

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using MuseLauncher.Core;
@@ -11,7 +10,6 @@ public partial class UpdateDialogWindow : Window
     private readonly string? accountProxy;
     private readonly string downloadDir;
     private CancellationTokenSource? downloadCts;
-    private string? downloadedFilePath;
 
     public UpdateDialogWindow(
         AppUpdateHelper.ReleaseInfo release,
@@ -29,7 +27,7 @@ public partial class UpdateDialogWindow : Window
         InitializeComponent();
         Title = Strings.UpdateTitle;
         BtnClose.Content = Strings.UpdateBtnLater;
-        BtnDownload.Content = Strings.UpdateBtnDownload;
+        BtnDownload.Content = Strings.UpdateBtnInstallNow;
         BtnOpenWeb.Content = Strings.UpdateBtnOpenWeb;
         ApplyTheme(palette);
 
@@ -68,11 +66,6 @@ public partial class UpdateDialogWindow : Window
 
     private async void OnDownloadClick(object sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrEmpty(downloadedFilePath) && File.Exists(downloadedFilePath))
-        {
-            OpenContainingFolder(downloadedFilePath);
-            return;
-        }
         if (downloadCts != null) return;
 
         downloadCts = new CancellationTokenSource();
@@ -100,13 +93,21 @@ public partial class UpdateDialogWindow : Window
         try
         {
             var path = await UpdateService.DownloadAssetAsync(release, downloadDir, accountProxy, progress, downloadCts.Token);
-            downloadedFilePath = path;
-            DownloadProgress.IsIndeterminate = false;
-            DownloadProgress.Value = 100;
-            StatusText.Text = Strings.F(nameof(Strings.UpdateDoneFmt), path);
-            BtnDownload.Content = Strings.UpdateBtnOpenFolder;
-            BtnDownload.IsEnabled = true;
-            BtnClose.Content = Strings.BtnClose;
+            // 一键更新：解压到暂存区 → 生成更新脚本 → 拉起脚本后本进程退出，脚本等退出后覆盖安装目录并重启新版。
+            DownloadProgress.IsIndeterminate = true;
+            StatusText.Text = Strings.UpdateExtracting;
+            var prepared = await Task.Run(() => UpdateApplier.Prepare(path, release.TagName));
+            if (downloadCts.IsCancellationRequested)
+            {
+                StatusText.Text = Strings.UpdateCancelled;
+                BtnDownload.IsEnabled = true;
+                BtnClose.Content = Strings.UpdateBtnLater;
+                return;
+            }
+            StatusText.Text = Strings.UpdateRestarting;
+            await Task.Delay(900);
+            UpdateApplier.Launch(prepared);
+            Application.Current.Shutdown();
         }
         catch (OperationCanceledException)
         {
@@ -116,7 +117,7 @@ public partial class UpdateDialogWindow : Window
         }
         catch (Exception ex)
         {
-            StatusText.Text = Strings.UpdateFailedPrefix + ex.Message;
+            StatusText.Text = Strings.UpdateApplyFailedPrefix + ex.Message;
             BtnDownload.IsEnabled = true;
             BtnClose.Content = Strings.BtnClose;
         }
@@ -135,17 +136,5 @@ public partial class UpdateDialogWindow : Window
             return;
         }
         Close();
-    }
-
-    private static void OpenContainingFolder(string filePath)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{filePath}\"") { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            Log.I("Update", "open folder failed: " + ex.GetType().Name);
-        }
     }
 }

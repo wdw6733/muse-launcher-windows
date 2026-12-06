@@ -65,6 +65,12 @@ public sealed class SyncPayload
     public string DeviceId { get; set; } = "";
     public long UpdatedAt { get; set; }
     public List<SyncAccountRecord> Accounts { get; set; } = new();
+
+    /// <summary>账号显示顺序（syncId 序列，可选）：null = 本端未提供（旧文档），合并与应用时按未提供处理。</summary>
+    public List<string>? AccountOrder { get; set; }
+
+    /// <summary>顺序最后一次变更时间（毫秒）；合并时大的一方的 AccountOrder 胜出。</summary>
+    public long OrderUpdatedAt { get; set; }
 }
 
 /// <summary>同步明文 JSON 编解码。字段名与协议规格逐字一致；解析宽容（缺字段给缺省），序列化严格。</summary>
@@ -102,6 +108,12 @@ public static class SyncPayloadCodec
             ["updatedAt"] = payload.UpdatedAt,
             ["accounts"] = payload.Accounts.Select(RecordToDictionary).ToList(),
         };
+        // 顺序字段成对写出：未提供顺序（旧行为）时整对省略，保持旧文档形态。
+        if (payload.AccountOrder != null)
+        {
+            root["accountOrder"] = payload.AccountOrder.ToList();
+            root["orderUpdatedAt"] = payload.OrderUpdatedAt;
+        }
         return JsonSerializer.Serialize(root, WriteOptions);
     }
 
@@ -123,6 +135,18 @@ public static class SyncPayloadCodec
                 var record = RecordFromElement(item);
                 if (record != null) payload.Accounts.Add(record);
             }
+        }
+        if (root.TryGetProperty("accountOrder", out var order) && order.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<string>();
+            foreach (var item in order.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String) continue;
+                var id = item.GetString() ?? "";
+                if (id.Length > 0 && !list.Contains(id)) list.Add(id);
+            }
+            payload.AccountOrder = list;
+            payload.OrderUpdatedAt = GetLong(root, "orderUpdatedAt");
         }
         return payload;
     }

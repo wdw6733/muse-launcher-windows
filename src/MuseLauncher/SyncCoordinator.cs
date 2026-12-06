@@ -204,6 +204,9 @@ internal sealed class SyncCoordinator
             DeviceId = deviceId,
             UpdatedAt = now,
             Accounts = localRecords.Values.Concat(tombstones.Values).ToList(),
+            // 本地当前显示顺序（store 列表顺序即显示顺序）+ 本地顺序时间戳，参与顺序合并。
+            AccountOrder = accounts.Where(account => account.SyncId.Length > 0).Select(account => account.SyncId).ToList(),
+            OrderUpdatedAt = store.GetSyncOrderUpdatedAt(),
         };
 
         // ---- 2. 拉远端并解密 ----
@@ -325,6 +328,14 @@ internal sealed class SyncCoordinator
                 bySyncId[record.Id] = updated;
                 applied = true;
             }
+        }
+
+        // 账号顺序应用：胜出方提供了顺序时按其重排本地（顺序里没有的账号追加尾部、墓碑/未知 id 忽略），
+        // 并把本地顺序时间戳对齐到胜出方，避免下一轮重复竞争。
+        if (merged.AccountOrder != null)
+        {
+            if (store.ReorderBySyncIds(merged.AccountOrder)) applied = true;
+            store.SetSyncOrderUpdatedAt(merged.OrderUpdatedAt);
         }
 
         // ---- 5. 背景上传（本地胜出且远端缺失/较旧才传） ----

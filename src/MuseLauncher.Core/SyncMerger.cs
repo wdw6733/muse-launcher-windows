@@ -34,7 +34,35 @@ public static class SyncMerger
         {
             if (seen.Add(remoteRecord.Id)) merged.Accounts.Add(remoteRecord.Clone());
         }
+
+        // 账号顺序：orderUpdatedAt 大的一方胜出（相同则本地优先）；双方都未提供则保持未提供。
+        var orderWinner = remote.OrderUpdatedAt > local.OrderUpdatedAt ? remote : local;
+        merged.AccountOrder = orderWinner.AccountOrder == null ? null : new List<string>(orderWinner.AccountOrder);
+        merged.OrderUpdatedAt = Math.Max(local.OrderUpdatedAt, remote.OrderUpdatedAt);
         return merged;
+    }
+
+    /// <summary>
+    /// 把期望顺序应用到现有 id 集合：期望顺序里存在于现有集合的 id 按其先后排列在前，
+    /// 现有集合里未被提及的 id 按原相对顺序追加尾部；期望顺序里的未知 id（已删除/墓碑）忽略，重复 id 只取首次。
+    /// </summary>
+    public static List<string> ApplyAccountOrder(IReadOnlyList<string> existingIds, IReadOnlyList<string>? accountOrder)
+    {
+        var existing = new HashSet<string>(existingIds, StringComparer.Ordinal);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
+        if (accountOrder != null)
+        {
+            foreach (var id in accountOrder)
+            {
+                if (id.Length > 0 && existing.Contains(id) && used.Add(id)) result.Add(id);
+            }
+        }
+        foreach (var id in existingIds)
+        {
+            if (used.Add(id)) result.Add(id);
+        }
+        return result;
     }
 
     private static SyncAccountRecord MergeRecord(SyncAccountRecord local, SyncAccountRecord remote)

@@ -91,7 +91,10 @@ public partial class MainWindow
         try
         {
             store.Move(id, targetId, after);
+            // 顺序是同步内容：盖新时间戳让合并时本地顺序胜出，并立即触发一轮同步。
+            store.SetSyncOrderUpdatedAt(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             RenderAccounts();
+            sync.TriggerBackground();
         }
         catch (Exception ex) { ReportOperationFailure(Strings.OrderSaveFailed, ex); }
     }
