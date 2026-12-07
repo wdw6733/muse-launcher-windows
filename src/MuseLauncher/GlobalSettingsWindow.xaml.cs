@@ -255,6 +255,7 @@ public partial class GlobalSettingsWindow : Window
 
     private void ApplyTheme()
     {
+        WindowChromeHelper.Apply(this, palette);
         Background = palette.DrawerBg;
         foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardSync, CardProxyCheck, CardDownload, CardCredentials, CardUpdate })
             card.Background = palette.CardBg;

@@ -43,6 +43,7 @@ public partial class UpdateDialogWindow : Window
 
     private void ApplyTheme(ThemePalette palette)
     {
+        WindowChromeHelper.Apply(this, palette);
         Background = palette.DrawerBg;
         TitleLabel.Foreground = palette.Foreground;
         VersionLabel.Foreground = palette.MutedText;

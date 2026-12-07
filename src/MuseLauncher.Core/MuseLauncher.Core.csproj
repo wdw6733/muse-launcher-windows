@@ -6,10 +6,10 @@
     <Nullable>enable</Nullable>
     <LangVersion>12</LangVersion>
     <RootNamespace>MuseLauncher.Core</RootNamespace>
-    <Version>1.2.17</Version>
-    <AssemblyVersion>1.2.17.0</AssemblyVersion>
-    <FileVersion>1.2.17.0</FileVersion>
-    <InformationalVersion>1.2.17</InformationalVersion>
+    <Version>1.2.18</Version>
+    <AssemblyVersion>1.2.18.0</AssemblyVersion>
+    <FileVersion>1.2.18.0</FileVersion>
+    <InformationalVersion>1.2.18</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

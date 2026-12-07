@@ -19,6 +19,7 @@ public partial class CredentialsWindow : Window
         this.export = export;
         this.import = import;
         InitializeComponent();
+        WindowChromeHelper.Apply(this, ThemePalette.Dark);
         ApplyLanguage();
         ExportMode.IsEnabled = canExport;
         if (!canExport) ImportMode.IsChecked = true;

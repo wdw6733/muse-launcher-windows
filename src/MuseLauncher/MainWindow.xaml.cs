@@ -326,6 +326,7 @@ public partial class MainWindow : Window
 
     private void ApplyThemeVisuals()
     {
+        WindowChromeHelper.Apply(this, palette);
         Background = palette.WindowBg;
         SidebarBorder.Background = palette.RailBg;
         SidebarBorder.BorderBrush = palette.BorderBrush;

@@ -108,6 +108,7 @@ public partial class AccountConfigWindow : Window
 
     private void ApplyTheme()
     {
+        WindowChromeHelper.Apply(this, palette);
         Background = palette.DrawerBg;
         TilePreview.Background = palette.TileBg;
         TileText.Foreground = palette.Accent;
