@@ -635,6 +635,12 @@ public sealed class AccountWebHost : IAsyncDisposable
             {
                 if (!e.IsSuccess)
                     lastDetail = $"webError={e.WebErrorStatus} http={e.HttpStatusCode}";
+                // 代理/Basic 认证挑战的那次导航先以 407/401 完成，WebView2 拿到凭证后
+                // 自动重试并再报一次完成；不能把挑战那次当最终失败关掉探针页。
+                if (!e.IsSuccess
+                    && e.WebErrorStatus is CoreWebView2WebErrorStatus.ValidProxyAuthenticationRequired
+                        or CoreWebView2WebErrorStatus.ValidAuthenticationCredentialsRequired)
+                    return;
                 navDone.TrySetResult(e.IsSuccess);
             }
             probe.CoreWebView2.NavigationCompleted += OnNavCompleted;
