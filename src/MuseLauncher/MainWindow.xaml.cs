@@ -2219,7 +2219,8 @@ public partial class MainWindow : Window
             }
             else if (result.Text != null)
             {
-                Log.I("MuseUsage", $"parse failed id={accountId} textLength={result.Text.Length}");
+                Log.I("MuseUsage",
+                    $"parse failed id={accountId} textLength={result.Text.Length} status={result.Status} last={result.LastProbeState ?? "-"} detail={result.Detail ?? "-"}");
                 usageCache.RecordFailure(accountId, now);
             }
             else

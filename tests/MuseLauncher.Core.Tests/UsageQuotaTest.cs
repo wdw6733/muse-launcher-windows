@@ -4,9 +4,8 @@ using Xunit;
 namespace MuseLauncher.Core.Tests;
 
 /// <summary>
-/// 额度解析/分档/缓存节流：夹具按 muse.ai 用量页的已证实文案格式建模
-/// （英文 "0% used (1B tokens left)" 为 useapi.net 文档记录的原文；中文按同版式推演，
-/// 解析器对语序与简繁都宽容）。DOM 读取脚本本身只能在实机登录页验证，这里只测可分离逻辑。
+/// 额度解析/分档/缓存节流：主夹具按 muse2api 实测的 Settings &gt; General 文案格式建模；
+/// DOM 读取脚本本身只能在实机登录页验证，这里只测可分离逻辑与脚本关键钩子。
 /// </summary>
 public class UsageQuotaTest
 {
@@ -14,36 +13,37 @@ public class UsageQuotaTest
 
     private const string EnPage = """
         Settings
+        General
         Usage
-        Current plan
-        Power
-        Weekly allowance
-        37% used
-        Resets on Dec 13, 2026
+        Free plan
+        Weekly limit resets on Sep 30
+        1% used
         Additional tokens
-        0% used (1B tokens left)
+        Never expires
+        0% used (2B tokens left)
+        Language
         """;
 
     private const string ZhPage = """
         设置
         用量
-        当前套餐
-        Power
-        每周额度
-        已用 37%
-        将于 2026年12月13日 重置
+        免费计划
+        每周上限将于2026年9月30日重置
+        已使用 12.5%
         额外令牌
-        已用 12%（剩余 30B tokens）
+        永不过期
+        已使用 3%（剩余 2B tokens）
+        语言
         """;
 
     [Fact]
     public void Parse_EnglishPage_ReturnsWeeklyTopupLeftAndPlan()
     {
         Assert.True(UsageQuota.TryParsePageText(EnPage, Now, out var snap));
-        Assert.Equal(37, snap.WeeklyUsedPct);
+        Assert.Equal(1, snap.WeeklyUsedPct);
         Assert.Equal(0, snap.TopupUsedPct);
-        Assert.Equal("1B tokens left", snap.TopupLeftLabel);
-        Assert.Equal("Power", snap.Plan);
+        Assert.Equal("2B tokens left", snap.TopupLeftLabel);
+        Assert.Equal("Free", snap.Plan);
         Assert.Equal(Now, snap.FetchedAt);
     }
 
@@ -51,10 +51,10 @@ public class UsageQuotaTest
     public void Parse_ChinesePage_ReturnsWeeklyTopupLeftAndPlan()
     {
         Assert.True(UsageQuota.TryParsePageText(ZhPage, Now, out var snap));
-        Assert.Equal(37, snap.WeeklyUsedPct);
-        Assert.Equal(12, snap.TopupUsedPct);
-        Assert.Equal("剩余 30B tokens", snap.TopupLeftLabel);
-        Assert.Equal("Power", snap.Plan);
+        Assert.Equal(12.5, snap.WeeklyUsedPct);
+        Assert.Equal(3, snap.TopupUsedPct);
+        Assert.Equal("剩余 2B tokens", snap.TopupLeftLabel);
+        Assert.Equal("免费", snap.Plan);
     }
 
     [Fact]
@@ -96,6 +96,27 @@ public class UsageQuotaTest
         Assert.Equal(10, snap.TopupUsedPct);
         Assert.Equal("还剩 5B tokens", snap.TopupLeftLabel);
         Assert.Equal("Power", snap.Plan);
+    }
+
+    [Theory]
+    [InlineData("Settings\nGeneral\nUsage allowance\n41% used\nResets Monday\nToken balance\n9% used (3B credits left)", 41, 9)]
+    [InlineData("Settings\nGeneral\nAllowance\n41% used\nCredits\n9% used", 41, 9)]
+    [InlineData("设置\n通用\n本周\n41% 已用\n剩余 tokens\n9% 已用", 41, 9)]
+    [InlineData("Settings\nGeneral\nSubscription\n41% used\nResets on Monday\nBonus tokens\n9% used", 41, 9)]
+    public void Parse_GeneralSectionLabels_AreAccepted(string text, double weekly, double topup)
+    {
+        Assert.True(UsageQuota.TryParsePageText(text, Now, out var snap));
+        Assert.Equal(weekly, snap.WeeklyUsedPct);
+        Assert.Equal(topup, snap.TopupUsedPct);
+    }
+
+    [Fact]
+    public void Parse_AdditionalAllowance_DoesNotBecomeWeekly()
+    {
+        var text = "Settings\nGeneral\nAdditional allowance\n9% used\nUsage allowance\n41% used\nResets Monday";
+        Assert.True(UsageQuota.TryParsePageText(text, Now, out var snap));
+        Assert.Equal(41, snap.WeeklyUsedPct);
+        Assert.Equal(9, snap.TopupUsedPct);
     }
 
     [Fact]
@@ -221,8 +242,8 @@ public class UsageQuotaTest
     }
 
     [Theory]
-    [InlineData("{\"v\":1,\"state\":\"clicked-settings\"}", UsageProbeState.ClickedSettings)]
-    [InlineData("{\"v\":1,\"state\":\"clicked-usage\"}", UsageProbeState.ClickedUsage)]
+    [InlineData("{\"v\":1,\"state\":\"clicked-menu\",\"detail\":\"hatch-dock-more\"}", UsageProbeState.ClickedMenu)]
+    [InlineData("{\"v\":1,\"state\":\"clicked-settings\",\"detail\":\"menuitem\"}", UsageProbeState.ClickedSettings)]
     [InlineData("{\"v\":1,\"state\":\"waiting\"}", UsageProbeState.Waiting)]
     public void ProbeStep_KnownStates_Parse(string json, UsageProbeState expected)
     {
@@ -250,25 +271,49 @@ public class UsageQuotaTest
     public void ProbeScript_ContainsKeyHooks()
     {
         var script = UsageQuotaProbe.BuildStepScript();
+        Assert.Contains("hatch-dock-more", script);
+        Assert.Contains("role=\"menuitem\"", script);
+        Assert.Contains("role=\"menu\"", script);
         Assert.Contains("role=\"dialog\"", script);
-        Assert.Contains("clicked-usage", script);
+        Assert.Contains("aria-modal", script);
+        Assert.Contains("clicked-menu", script);
         Assert.Contains("clicked-settings", script);
+        Assert.Contains("menuitem", script);
+        Assert.Contains("menu-fallback", script);
+        Assert.Contains("aria-settings-entry", script);
+        Assert.Contains("pointerdown", script);
+        Assert.Contains("mousedown", script);
+        Assert.Contains("pointerup", script);
+        Assert.Contains("mouseup", script);
+        Assert.Contains("clientX", script);
+        Assert.Contains("dialog-no-usage-content", script);
+        Assert.Contains("menu-no-settings-item", script);
+        Assert.Contains("no-menu-entry", script);
+        Assert.Contains("shortcut-ctrl-comma", script);
+        Assert.Contains("shortcut-meta-comma", script);
         Assert.Contains("JSON.stringify", script);
-        Assert.Contains("usage & limits", script);
-        Assert.Contains("usage and limits", script);
-        Assert.Contains("额度", script);
-        Assert.Contains("account settings", script);
-        Assert.Contains("RE_DANGER", script);
-        Assert.Contains("dialog-no-usage-entry", script);
-        Assert.Contains("no-settings-entry", script);
+        Assert.DoesNotContain("rail-bottom-icon", script);
+        Assert.DoesNotContain("named-menu", script);
+        Assert.DoesNotContain("clicked-general", script);
+        Assert.DoesNotContain("dialog-scrolled", script);
+        Assert.DoesNotContain("clicked-usage", script);
     }
 
     [Fact]
     public void ProbeStep_WaitingDetail_IsPreservedForDiagnostics()
     {
-        var raw = WrapAsScriptResult("{\"v\":1,\"state\":\"waiting\",\"detail\":\"no-settings-entry\"}");
+        var raw = WrapAsScriptResult("{\"v\":1,\"state\":\"waiting\",\"detail\":\"no-menu-entry\"}");
         Assert.True(UsageQuotaProbe.TryParseStepResult(raw, out var step));
         Assert.Equal(UsageProbeState.Waiting, step.State);
-        Assert.Equal("no-settings-entry", step.Detail);
+        Assert.Equal("no-menu-entry", step.Detail);
+    }
+
+    [Fact]
+    public void ProbeStep_ClickedMenuDetail_IsPreservedForDiagnostics()
+    {
+        var raw = WrapAsScriptResult("{\"v\":1,\"state\":\"clicked-menu\",\"detail\":\"hatch-dock-more\"}");
+        Assert.True(UsageQuotaProbe.TryParseStepResult(raw, out var step));
+        Assert.Equal(UsageProbeState.ClickedMenu, step.State);
+        Assert.Equal("hatch-dock-more", step.Detail);
     }
 }

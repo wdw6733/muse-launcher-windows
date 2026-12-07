@@ -2,23 +2,23 @@ using System.Text.Json;
 
 namespace MuseLauncher.Core;
 
-/// <summary>用量探针一步的结果：等待页面就绪 / 已点开设置 / 已点开用量 / 已拿到用量文案。</summary>
-public enum UsageProbeState { Unknown, Waiting, ClickedSettings, ClickedUsage, Ready }
+/// <summary>用量探针一步的结果：等待 / 已点菜单入口 / 已点设置项 / 已拿到用量文案。</summary>
+public enum UsageProbeState { Unknown, Waiting, ClickedMenu, ClickedSettings, Ready }
 
 public sealed record UsageProbeStep(UsageProbeState State, string? Text, string? Detail = null);
 
 /// <summary>
-/// muse.ai「设置 → 用量」页读取探针（启发式，与 muse2api 浏览器驱动同一路线）：
-/// 在该账号自己的浏览器会话里（隐藏 WebView2，与可见页同环境/同代理/同 Cookie）打开 muse.ai，
-/// 逐步点开设置与用量页，命中带百分比与额度标签的容器后回传其 innerText，C# 侧用 UsageQuota 解析。
-/// 每跑一步返回一个状态，宿主轮询推进；全程不触碰用户可见的标签页。
-/// DOM 结构无法在未登录实机上验证：选择器与文案模式集中在本类，页面改版时只改这里。
+/// muse.ai 用量读取探针，按 muse2api 实测路线推进：
+/// [data-testid="hatch-dock-more"] 菜单入口 → [role=menuitem] 中的 Settings/設定/设置
+/// → 可见 [role=dialog]/[aria-modal=true] 的 innerText。少量兜底为 aria-label 精确设置入口、
+/// [role=menu] 内精确设置文案与 Ctrl/Cmd+, 快捷键。点击用带坐标的 pointer/mouse 事件序列，
+/// 接近真实鼠标点击；全程在该账号隐藏 WebView2 会话内，不触碰用户可见页。
 /// </summary>
 public static class UsageQuotaProbe
 {
-    public const string ScriptVersion = "1.1-launcher";
+    public const string ScriptVersion = "1.3-launcher";
 
-    /// <summary>宿主轮询间隔（毫秒）与最长等待（毫秒）：SPA 打开设置/用量都是异步渲染。</summary>
+    /// <summary>宿主轮询间隔（毫秒）与最长等待（毫秒）：SPA 打开菜单/对话框都是异步渲染。</summary>
     public const int PollIntervalMs = 800;
     public const int MaxWaitMs = 45000;
 
@@ -40,8 +40,8 @@ public static class UsageQuotaProbe
             var state = stateNode.GetString() switch
             {
                 "ready" => UsageProbeState.Ready,
+                "clicked-menu" => UsageProbeState.ClickedMenu,
                 "clicked-settings" => UsageProbeState.ClickedSettings,
-                "clicked-usage" => UsageProbeState.ClickedUsage,
                 "waiting" => UsageProbeState.Waiting,
                 _ => UsageProbeState.Unknown,
             };
@@ -66,38 +66,28 @@ public static class UsageQuotaProbe
 (function () {
   'use strict';
 
-  var RE_USAGE_LABEL = /^(用量|额度|使用量|使用情况|用量与限额|用量与额度|用量和额度|额度与用量|用量\/额度|usage|usage & limits|usage and limits|usage limits|limits|quota)$/i;
-  var RE_USAGE_PREFIX = /^(用量|额度|使用情况|用量与限额|用量与额度|usage & limits|usage and limits|usage limits|usage|limits|quota)([\s·|/:\-]|$)/i;
-  var RE_SETTINGS_EXACT = /^(设置|偏好设置|個人設定|个人设置|账户设置|账号设置|系统设置|settings|preferences|account settings)$/i;
-  var RE_SETTINGS_WORD = /(^|[^a-z])(settings|preferences)([^a-z]|$)/i;
-  var RE_DANGER = /(delete|remove|reject|deny|decline|history|log out|sign out|删除|移除|拒绝|历史|退出登录|注销)/i;
-  var RE_WEEKLY = /(weekly|每周|每週|周额度|周用量|周限额|本周额度|本周用量)/i;
-  var RE_TOPUP = /(additional tokens|extra tokens|bonus tokens|additional allowance|extra allowance|additional quota|extra quota|top-?up|额外|額外|附加|加购|加購|永久额度|永久額度)/i;
-  var RE_USAGE_CONTEXT = /(usage|limits|quota|用量|额度|額度|使用情况)/i;
-  var RE_PLAN = /(current plan|your plan|当前套餐|目前套餐|当前计划|目前計劃)/i;
-  var RE_PCT = /\d{1,3}(\.\d+)?\s*%/;
+  var SETTINGS_TEXTS = ['Settings', '設定', '设置'];
+  var RE_USAGE_SECTION = /^(Usage|用量|使用量)$/m;
+  var RE_USED_PCT = /(\d{1,3}(\.\d+)?\s*%\s*(used|已使用|已用)|(used|已使用|已用)\s*\d{1,3}(\.\d+)?\s*%)/i;
   var MAX_TEXT = 20000;
+
+  var probe = window.__museUsageProbe;
+  if (!probe) {
+    probe = window.__museUsageProbe = {
+      step: 0, menuClicks: 0, settingsClicks: 0, shortcuts: 0,
+      lastMenuStep: -99, lastSettingsStep: -99, lastShortcutStep: -99
+    };
+  }
+  probe.step += 1;
 
   function norm(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
 
-  function textOf(el) {
-    if (!el) return '';
-    if (el.tagName === 'INPUT') return norm(el.value);
-    return norm(el.innerText || el.textContent || '');
-  }
-
-  function namesOf(el) {
-    var names = [];
-    var raw = [
-      el && el.getAttribute ? el.getAttribute('aria-label') : '',
-      el && el.getAttribute ? el.getAttribute('title') : '',
-      textOf(el)
-    ];
-    for (var i = 0; i < raw.length; i++) {
-      var name = norm(raw[i]);
-      if (name && names.indexOf(name) < 0) names.push(name);
+  function isSettingsText(s) {
+    var text = norm(s);
+    for (var i = 0; i < SETTINGS_TEXTS.length; i++) {
+      if (text === SETTINGS_TEXTS[i]) return true;
     }
-    return names;
+    return false;
   }
 
   function isVisible(el) {
@@ -123,64 +113,161 @@ public static class UsageQuotaProbe
     return JSON.stringify(payload);
   }
 
-  function hasUsageContent(text) {
-    return RE_PCT.test(text) && (RE_WEEKLY.test(text) || RE_TOPUP.test(text)
-      || (RE_USAGE_CONTEXT.test(text) && RE_PLAN.test(text)));
+  function canAttempt(count, max, lastStep, cooldown) {
+    return count < max && probe.step - lastStep >= cooldown;
   }
 
-  // 1) 用量内容已经渲染出来：优先取包含它的对话框，其次设置/用量页主体，最后退回整页文本。
-  var dialogs = document.querySelectorAll('[role="dialog"],[role="alertdialog"]');
+  // Radix 菜单对裸 element.click() 可能无反应：派发带中心坐标的完整指针序列。
+  function dispatchPointerClick(el) {
+    var r = el.getBoundingClientRect();
+    var x = r.left + r.width / 2;
+    var y = r.top + r.height / 2;
+    var types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+    for (var i = 0; i < types.length; i++) {
+      var type = types[i];
+      var down = type === 'pointerdown' || type === 'mousedown';
+      var init = {
+        bubbles: true, cancelable: true, composed: true, view: window,
+        clientX: x, clientY: y,
+        screenX: (window.screenX || 0) + x, screenY: (window.screenY || 0) + y,
+        button: 0, buttons: down ? 1 : 0,
+        pointerId: 1, pointerType: 'mouse', isPrimary: true
+      };
+      var event;
+      if (type.indexOf('pointer') === 0 && typeof PointerEvent === 'function') {
+        event = new PointerEvent(type, init);
+      } else {
+        event = new MouseEvent(type, init);
+      }
+      el.dispatchEvent(event);
+      if (type === 'mousedown' && el.focus) {
+        try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (ignored) {} }
+      }
+    }
+  }
+
+  function clickElement(el) {
+    try {
+      dispatchPointerClick(el);
+      return true;
+    } catch (e) {
+      try { el.click(); return true; } catch (ignored) { return false; }
+    }
+  }
+
+  // 1) 对话框已打开：直接读可见 dialog/aria-modal 的 innerText。
+  var rawDialogs = document.querySelectorAll('[role="dialog"],[aria-modal="true"]');
   var sawDialog = false;
-  for (var i = 0; i < dialogs.length; i++) {
-    if (!isVisible(dialogs[i])) continue;
+  for (var d = 0; d < rawDialogs.length; d++) {
+    var dialog = rawDialogs[d];
+    if (!isVisible(dialog)) continue;
+    var nested = false;
+    for (var nd = 0; nd < rawDialogs.length; nd++) {
+      if (nd !== d && isVisible(rawDialogs[nd]) && rawDialogs[nd].contains(dialog)) nested = true;
+    }
+    if (nested) continue;
     sawDialog = true;
-    var dt = dialogs[i].innerText || '';
-    if (hasUsageContent(dt)) return result('ready', dt, 'dialog');
+    var dialogText = dialog.innerText || '';
+    if (RE_USAGE_SECTION.test(dialogText) && RE_USED_PCT.test(dialogText)) {
+      return result('ready', dialogText, 'dialog');
+    }
   }
-  var bodyText = (document.body && document.body.innerText) || '';
-  if (hasUsageContent(bodyText)
-      && /(settings|preferences|usage|limits|设置|設定|用量|额度)/i.test(document.title + ' ' + location.pathname)) {
-    return result('ready', bodyText, 'page');
-  }
+  if (sawDialog) return result('waiting', null, 'dialog-no-usage-content');
 
-  var clickables = document.querySelectorAll('button,a,[role="button"],[role="menuitem"],[role="tab"],li');
-
-  function isDangerous(names) {
-    for (var i = 0; i < names.length; i++) if (RE_DANGER.test(names[i])) return true;
-    return false;
-  }
-
-  // 2) 「用量/额度」导航项已出现（设置菜单/对话框打开后）：点它。危险项永不点。
-  for (var u = 0; u < clickables.length; u++) {
-    var item = clickables[u];
+  // 2) 菜单已打开：在 menuitem 中找精确 Settings/設定/设置（自身或子 span/div，
+  //    菜单项可能带 Ctrl+, 后缀）；兜底 [role=menu] 内 button/span/div 精确文案。
+  var settingsTarget = null;
+  var settingsDetail = 'menuitem';
+  var menuItems = document.querySelectorAll('[role="menuitem"]');
+  for (var i = 0; i < menuItems.length && !settingsTarget; i++) {
+    var item = menuItems[i];
     if (!isVisible(item)) continue;
-    var usageNames = namesOf(item);
-    if (isDangerous(usageNames)) continue;
-    for (var un = 0; un < usageNames.length; un++) {
-      var usageName = usageNames[un];
-      if (usageName.length <= 40 && (RE_USAGE_LABEL.test(usageName) || RE_USAGE_PREFIX.test(usageName))) {
-        try { item.click(); } catch (e) { return result('waiting', null, 'usage-click-failed'); }
-        return result('clicked-usage', null, sawDialog ? 'dialog' : 'page');
+    if (isSettingsText(item.textContent)) {
+      settingsTarget = item;
+      break;
+    }
+    var children = item.querySelectorAll('span,div');
+    for (var c = 0; c < children.length; c++) {
+      if (isSettingsText(children[c].textContent)) {
+        settingsTarget = item;
+        break;
       }
     }
   }
+  if (!settingsTarget) {
+    var menuFallbacks = document.querySelectorAll('[role="menu"] button,[role="menu"] span,[role="menu"] div');
+    var fallbackCandidates = [];
+    for (var f = 0; f < menuFallbacks.length; f++) {
+      var fallback = menuFallbacks[f];
+      if (isVisible(fallback) && isSettingsText(fallback.textContent)) {
+        var fr = fallback.getBoundingClientRect();
+        fallbackCandidates.push({ el: fallback, area: fr.width * fr.height });
+      }
+    }
+    fallbackCandidates.sort(function (a, b) { return a.area - b.area; });
+    if (fallbackCandidates.length) {
+      settingsTarget = fallbackCandidates[0].el;
+      settingsDetail = 'menu-fallback';
+    }
+  }
+  if (settingsTarget) {
+    if (!canAttempt(probe.settingsClicks, 2, probe.lastSettingsStep, 3)) {
+      return result('waiting', null,
+        probe.settingsClicks >= 2 ? 'settings-click-exhausted' : 'settings-click-cooldown');
+    }
+    probe.settingsClicks += 1;
+    probe.lastSettingsStep = probe.step;
+    if (!clickElement(settingsTarget)) return result('waiting', null, 'settings-click-failed');
+    return result('clicked-settings', null, settingsDetail);
+  }
+  if (probe.menuClicks > 0 && probe.step - probe.lastMenuStep < 3) {
+    return result('waiting', null, 'menu-no-settings-item');
+  }
 
-  // 3) 还没打开设置：找设置入口（齿轮按钮的 aria-label/title 或短文案）点开。危险项永不点。
-  for (var s = 0; s < clickables.length; s++) {
-    var btn = clickables[s];
-    if (!isVisible(btn)) continue;
-    var settingNames = namesOf(btn);
-    if (isDangerous(settingNames)) continue;
-    for (var sn = 0; sn < settingNames.length; sn++) {
-      var settingName = settingNames[sn];
-      if (settingName.length <= 40 && (RE_SETTINGS_EXACT.test(settingName) || RE_SETTINGS_WORD.test(settingName))) {
-        try { btn.click(); } catch (e) { return result('waiting', null, 'settings-click-failed'); }
-        return result('clicked-settings', null, 'entry');
+  // 3) 菜单入口：优先 hatch-dock-more，兜底 aria-label 精确 Settings/設定/设置。
+  var entry = null;
+  var entryDetail = 'hatch-dock-more';
+  var dockMore = document.querySelectorAll('[data-testid="hatch-dock-more"]');
+  for (var e = 0; e < dockMore.length; e++) {
+    if (isVisible(dockMore[e])) { entry = dockMore[e]; break; }
+  }
+  if (!entry) {
+    var ariaCandidates = document.querySelectorAll('button,[role="button"]');
+    for (var a = 0; a < ariaCandidates.length; a++) {
+      var candidate = ariaCandidates[a];
+      if (isVisible(candidate) && isSettingsText(candidate.getAttribute('aria-label'))) {
+        entry = candidate;
+        entryDetail = 'aria-settings-entry';
+        break;
       }
     }
   }
+  if (entry && canAttempt(probe.menuClicks, 2, probe.lastMenuStep, 3)) {
+    probe.menuClicks += 1;
+    probe.lastMenuStep = probe.step;
+    if (!clickElement(entry)) return result('waiting', null, 'menu-click-failed');
+    return result('clicked-menu', null, entryDetail);
+  }
 
-  return result('waiting', null, sawDialog ? 'dialog-no-usage-entry' : 'no-settings-entry');
+  // 4) 快捷键兜底：先 Ctrl+,，隔几步再 Meta+,，避免同一步双发开关两次。
+  if (probe.step >= 6 && probe.step - probe.lastMenuStep >= 3
+      && canAttempt(probe.shortcuts, 2, probe.lastShortcutStep, 4)) {
+    var useMeta = probe.shortcuts >= 1;
+    probe.shortcuts += 1;
+    probe.lastShortcutStep = probe.step;
+    var target = document.activeElement || document.body || document;
+    try {
+      target.dispatchEvent(new KeyboardEvent('keydown', {
+        key: ',', code: 'Comma', keyCode: 188, which: 188,
+        ctrlKey: !useMeta, metaKey: useMeta, bubbles: true, cancelable: true
+      }));
+    } catch (err) {
+      return result('waiting', null, 'shortcut-failed');
+    }
+    return result('waiting', null, useMeta ? 'shortcut-meta-comma' : 'shortcut-ctrl-comma');
+  }
+
+  return result('waiting', null, entry ? 'menu-no-settings-item' : 'no-menu-entry');
 })();
 """;
 }
