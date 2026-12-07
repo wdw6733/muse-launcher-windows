@@ -50,7 +50,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<long, (Border Badge, TextBlock Text)> railPendingBadges = new();
     /// <summary>展开行上的待确认药丸按钮（RenderAccounts 重建时同步重建登记）。</summary>
     private readonly Dictionary<long, Button> drawerPendingBadges = new();
-    /// <summary>每账号额度快照缓存（含 30 分钟刷新节流，失败保留旧值）。</summary>
+    /// <summary>每账号额度快照缓存（成功 30 分钟、失败 3 分钟节流，失败保留旧值）。</summary>
     private readonly UsageQuotaCache usageCache = new();
     /// <summary>展开行上的双额度进度条控件（RenderAccounts 重建时同步重建登记）。</summary>
     private readonly Dictionary<long, UsageBarRefs> usageBars = new();
@@ -175,6 +175,7 @@ public partial class MainWindow : Window
             var current = store.GetCurrentId();
             if (current > 0 && viewState.AccountId == null) await SwitchTo(current, animate: true);
             ProbeNonAliveSoon();
+            _ = RefreshStaleUsageAsync();
             if (store.IsSyncEnabled()) _ = sync.RunAsync();
             _ = AutoCheckUpdateSoonAsync();
         };
@@ -1144,7 +1145,7 @@ public partial class MainWindow : Window
         }
         else if (drawerManuallyExpanded && !drawerAutoCollapsed)
         {
-            SidebarCol.Width = new GridLength(274);
+            SidebarCol.Width = new GridLength(300);
             Rail.Visibility = Visibility.Collapsed;
             DrawerContent.Visibility = Visibility.Visible;
             SidebarEdgeTrigger.Visibility = Visibility.Collapsed;
@@ -1379,6 +1380,7 @@ public partial class MainWindow : Window
             else _ = HideSplashAfterDelayAsync(id, version,
                 animate ? Math.Max(0, MinSplashMs - (Environment.TickCount64 - splashShownAt)) : 0);
             _ = ProbeAliveAsync(host);
+            _ = RefreshStaleUsageAsync();
         }
         catch (Exception ex)
         {
@@ -1513,6 +1515,7 @@ public partial class MainWindow : Window
         if (account == null || account.Logged == logged) return;
         store.SetLogged(id, logged.Value);
         if (editId < 0 && confirmDelId < 0) RenderAccounts();
+        if (logged.Value) _ = RefreshStaleUsageAsync();
     }
 
     // ---------- 侧边栏待确认请求（轮询检测 + 徽标 + 浮层确认） ----------
@@ -1830,11 +1833,11 @@ public partial class MainWindow : Window
             BorderBrush = active ? palette.Accent : Brushes.Transparent,
             BorderThickness = new Thickness(active ? 1.5 : 1),
             CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(10, 7, 10, 8),
+            Padding = new Thickness(10, 7, 8, 7),
             Margin = new Thickness(0, 0, 0, 4),
             Cursor = Cursors.Hand,
         };
-        row.ContextMenu = MakeAccountContextMenu(account);
+        row.ContextMenu = MakeAccountContextMenu(account, drawer: true);
         var dock = new DockPanel { LastChildFill = true };
         row.Child = dock;
         if (confirmDelId == account.Id)
@@ -1882,56 +1885,102 @@ public partial class MainWindow : Window
             input.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
             return row;
         }
-        // 待确认药丸：有待确认请求时出现在行右侧最外端，点开浮层直接确认，不用切进该账号。
-        var pendingPill = new Button
+        // 正常行重构：顶部只留头像/名字/状态 + 待确认药丸 + 一个更多按钮；
+        // 配置/改名/删除收进更多菜单与右键菜单，不再常驻三按钮挤占名字宽度。
+        // 双额度条移到卡片底部全宽显示。
+        var card = new Grid();
+        card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        row.Child = card;
+
+        var top = new Grid();
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition());
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetRow(top, 0);
+        card.Children.Add(top);
+
+        var avatar = AvatarStore.MakeAvatarTile(38, account.Avatar, account.AvatarImage, palette);
+        avatar.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(avatar, 0);
+        top.Children.Add(avatar);
+
+        var info = new StackPanel
         {
-            FontSize = 11,
-            FontWeight = FontWeights.Bold,
-            Foreground = Brushes.White,
-            Padding = new Thickness(9, 4, 9, 4),
-            Margin = new Thickness(5, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = ReviewPillBrush,
-            Template = (ControlTemplate)Resources["PillTemplate"],
-            ToolTip = Strings.CdPendingRequests,
-            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(9, 0, 6, 0),
         };
-        DockPanel.SetDock(pendingPill, Dock.Right);
-        pendingPill.Click += (_, e) => { e.Handled = true; OpenPendingPopup(account.Id, pendingPill); };
-        dock.Children.Add(pendingPill);
-        drawerPendingBadges[account.Id] = pendingPill;
-        ApplyPendingBadge(account.Id);
-        dock.Children.Add(MakeIconBtn("\uE74D", Strings.CdDelete, () => { confirmDelId = account.Id; editId = -1; RenderAccounts(); }));
-        dock.Children.Add(MakeIconBtn("\uE70F", Strings.CdRename, () => { editId = account.Id; confirmDelId = -1; RenderAccounts(); }));
-        dock.Children.Add(MakeIconBtn("\uE713", Strings.CdConfig, () => _ = OpenConfigAsync(account.Id)));
-        dock.Children.Add(AvatarStore.MakeAvatarTile(40, account.Avatar, account.AvatarImage, palette));
-        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
         info.Children.Add(new TextBlock
         {
             Text = account.Name,
             Foreground = palette.Foreground,
-            FontSize = 14,
+            FontSize = 13.5,
             FontWeight = FontWeights.Bold,
             TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = account.Name,
         });
         var status = new TextBlock
         {
             Foreground = palette.MutedText,
-            FontSize = 11.5,
-            Margin = new Thickness(0, 2, 0, 0),
+            FontSize = 11,
+            Margin = new Thickness(0, 1, 0, 0),
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         status.Inlines.Add(new System.Windows.Documents.Run("● ") { Foreground = account.Logged ? palette.StatusLogged : palette.StatusOffline });
         status.Inlines.Add(account.Logged ? Strings.StatusLogged : Strings.StatusNotLogged);
-        // 生效代理来源徽标：已打开过的账号用真实解析结果，未打开的仅在模式固定时可确定。
+        // 生效代理来源徽标：已打开/已预载的账号用真实解析结果，未打开的仅在模式固定时可确定。
         var proxySource = ProxySource.None;
         if (effectiveProxies.TryGetValue(account.Id, out var effective)) proxySource = effective.Source;
         else if (account.ProxyMode != ProxyMode.Auto) proxySource = ProxyResolver.ResolveStatic(account).Source;
         if (proxySource != ProxySource.None)
             status.Inlines.Add(" · " + (proxySource == ProxySource.Home ? Strings.ProxyBadgeHome : Strings.ProxyBadgeOutside));
         info.Children.Add(status);
-        info.Children.Add(BuildUsageBars(account.Id));
-        dock.Children.Add(info);
+        Grid.SetColumn(info, 1);
+        top.Children.Add(info);
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        // 待确认药丸：有待确认请求时才出现，点开浮层直接确认，不用切进该账号。
+        var pendingPill = new Button
+        {
+            FontSize = 11,
+            FontWeight = FontWeights.Bold,
+            Foreground = Brushes.White,
+            Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = ReviewPillBrush,
+            Template = (ControlTemplate)Resources["PillTemplate"],
+            ToolTip = Strings.CdPendingRequests,
+            Visibility = Visibility.Collapsed,
+        };
+        pendingPill.Click += (_, e) => { e.Handled = true; OpenPendingPopup(account.Id, pendingPill); };
+        actions.Children.Add(pendingPill);
+        drawerPendingBadges[account.Id] = pendingPill;
+        ApplyPendingBadge(account.Id);
+
+        Button? moreButton = null;
+        moreButton = MakeIconBtn("\uE712", Strings.CdMoreActions, () =>
+        {
+            var menu = MakeAccountContextMenu(account, drawer: true);
+            moreButton!.ContextMenu = menu;
+            menu.PlacementTarget = moreButton;
+            menu.IsOpen = true;
+        });
+        moreButton.Width = 28;
+        moreButton.Height = 28;
+        moreButton.Margin = new Thickness(0);
+        actions.Children.Add(moreButton);
+        Grid.SetColumn(actions, 2);
+        top.Children.Add(actions);
+
+        var usageBarsPanel = BuildUsageBars(account.Id);
+        Grid.SetRow(usageBarsPanel, 1);
+        card.Children.Add(usageBarsPanel);
+
         AttachAccountOrderHandlers(row, account);
         row.MouseLeftButtonUp += async (_, e) =>
         {
@@ -1954,7 +2003,7 @@ public partial class MainWindow : Window
     /// <summary>构建账号行底部的双额度条并登记控件引用，随后按缓存快照刷新一次显示。</summary>
     private FrameworkElement BuildUsageBars(long accountId)
     {
-        var panel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var panel = new StackPanel { Margin = new Thickness(0, 5, 0, 0) };
         var weeklyRow = MakeUsageBarRow(Strings.UsageWeeklyShort, out var weeklyTrack, out var weeklyFill, out var weeklyPct);
         var topupRow = MakeUsageBarRow(Strings.UsageTopupShort, out var topupTrack, out var topupFill, out var topupPct);
         panel.Children.Add(weeklyRow);
@@ -1984,7 +2033,8 @@ public partial class MainWindow : Window
         var labelBlock = new TextBlock
         {
             Text = label,
-            FontSize = 9,
+            FontSize = 9.5,
+            MinWidth = 28,
             Foreground = palette.MutedText,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -1999,7 +2049,7 @@ public partial class MainWindow : Window
         track.Children.Add(fill);
         var trackBorder = new Border
         {
-            Height = 3,
+            Height = 4,
             CornerRadius = new CornerRadius(1.5),
             Background = palette.BorderBrush,
             Margin = new Thickness(5, 0, 5, 0),
@@ -2012,9 +2062,9 @@ public partial class MainWindow : Window
         pct = new TextBlock
         {
             Text = "—",
-            FontSize = 9.5,
+            FontSize = 10,
             Foreground = palette.MutedText,
-            MinWidth = 30,
+            MinWidth = 34,
             TextAlignment = TextAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -2064,26 +2114,95 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 额度刷新总入口（启动/导航完成/每分钟定时器共用）：只读已创建 host 且已登录的账号，
-    /// 每账号 30 分钟最多读一次（UsageQuotaCache 节流）；挂起中的 host 跳过，等其恢复后再读。
+    /// 额度刷新总入口（启动/切号/打开抽屉/导航完成/登录态变化/每分钟定时器共用）：
+    /// 覆盖所有已登录账号。已有 host 的直接在该 host 的隐藏页读取；未打开过的账号经
+    /// SessionCoordinator.EnsureAsync 后台预载到 sessions（不切当前页、同 profile/代理隔离、
+    /// 同一容量/LRU 规则；超过 4 个常驻时最旧非当前 host 会被淘汰，但额度快照保留）。
+    /// 成功 30 分钟、失败 3 分钟节流（UsageQuotaCache）。挂起 host 先恢复再读。
     /// </summary>
     private async Task RefreshStaleUsageAsync()
     {
-        if (closing || credentialTransferBusy || usageSweepRunning) return;
+        if (closing || credentialTransferBusy || usageSweepRunning || sessions == null) return;
         usageSweepRunning = true;
+        var effectiveChanged = false;
         try
         {
-            foreach (var (id, host) in sessions.Snapshot())
+            var currentId = store.GetCurrentId();
+            var accounts = store.All()
+                .OrderByDescending(account => account.Id == currentId)
+                .ToList();
+            foreach (var account in accounts)
             {
-                if (closing) return;
-                if (store.FindById(id) is not { Logged: true }) continue;
-                if (host.IsDisposed || host.IsSuspended) continue;
-                if (!usageCache.ShouldRefresh(id, DateTimeOffset.Now)) continue;
-                await RefreshUsageAsync(id, host);
+                if (closing || credentialTransferBusy) return;
+                if (!account.Logged || changingAccounts.Contains(account.Id)) continue;
+                if (!usageCache.ShouldRefresh(account.Id, DateTimeOffset.Now)) continue;
+
+                AccountWebHost? host = null;
+                try
+                {
+                    var latest = store.FindById(account.Id);
+                    if (latest is not { Logged: true } || changingAccounts.Contains(account.Id)) continue;
+                    if (!sessions.Snapshot().TryGetValue(account.Id, out host))
+                    {
+                        // 当前账号尚无 host 说明正在激活/创建失败，交给切号与导航完成触发补读；
+                        // 后台预载不接管当前选择。
+                        if (account.Id == currentId) continue;
+                        if (sessions.HasPendingActivations)
+                        {
+                            Log.I("MuseUsage", $"preload skipped id={account.Id} reason=activation-pending");
+                            continue;
+                        }
+                        var snapshot = sessions.Snapshot();
+                        if (snapshot.Count >= MaxAliveWebviews
+                            && snapshot.Any(entry => entry.Key != currentId
+                                && (entry.Value.IsBusyInBackground
+                                    || (taskBoardEnabled && taskBoard.HasRunningTask(entry.Key)))))
+                        {
+                            Log.I("MuseUsage", $"preload skipped id={account.Id} reason=capacity-busy");
+                            continue;
+                        }
+                        var resolved = await ProxyResolver.ResolveAsync(latest, lifetime.Token);
+                        if (closing || credentialTransferBusy || changingAccounts.Contains(account.Id)) continue;
+                        if (!effectiveProxies.TryGetValue(account.Id, out var previous)
+                            || previous != resolved)
+                        {
+                            effectiveProxies[account.Id] = resolved;
+                            effectiveChanged = true;
+                        }
+                        host = await sessions.EnsureAsync(account.Id,
+                            new BrowserSessionConfiguration(resolved.Address, latest.ForceProxy,
+                                ProfilePath(account.Id), resolved.Source),
+                            lifetime.Token);
+                        RefreshVisibleState();
+                        if (host == null)
+                        {
+                            Log.I("MuseUsage", $"preload skipped id={account.Id} reason=ensure-null");
+                            continue;
+                        }
+                    }
+
+                    if (host.IsDisposed || changingAccounts.Contains(account.Id)
+                        || store.FindById(account.Id) is not { Logged: true }) continue;
+                    if (host.IsSuspended) host.ResumeIfSuspended();
+                    await RefreshUsageAsync(account.Id, host);
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Log.I("MuseUsage", $"refresh failed id={account.Id} type={ex.GetType().Name}");
+                    usageCache.RecordFailure(account.Id, DateTimeOffset.Now);
+                }
             }
         }
         catch (Exception ex) { Log.I("MuseUsage", "sweep failed: " + ex.GetType().Name); }
-        finally { usageSweepRunning = false; }
+        finally
+        {
+            usageSweepRunning = false;
+            if (effectiveChanged && !closing && !credentialTransferBusy && editId < 0 && confirmDelId < 0) RenderAccounts();
+        }
     }
 
     private async Task RefreshUsageAsync(long accountId, AccountWebHost host)
@@ -2091,16 +2210,22 @@ public partial class MainWindow : Window
         if (!usageRefreshing.Add(accountId)) return;
         try
         {
-            var text = await host.FetchUsageTextAsync(lifetime.Token);
+            var result = await host.FetchUsageAsync(lifetime.Token);
             var now = DateTimeOffset.Now;
-            if (text != null && UsageQuota.TryParsePageText(text, now, out var snapshot))
+            if (result.Text != null && UsageQuota.TryParsePageText(result.Text, now, out var snapshot))
             {
                 usageCache.RecordSuccess(accountId, snapshot);
                 ApplyUsageBars(accountId);
             }
+            else if (result.Text != null)
+            {
+                Log.I("MuseUsage", $"parse failed id={accountId} textLength={result.Text.Length}");
+                usageCache.RecordFailure(accountId, now);
+            }
             else
             {
-                // 读不到（未登录/页面改版/超时）：静默保留旧值，仅记节流时间。
+                Log.I("MuseUsage",
+                    $"fetch null id={accountId} status={result.Status} last={result.LastProbeState ?? "-"} detail={result.Detail ?? "-"}");
                 usageCache.RecordFailure(accountId, now);
             }
         }
@@ -2112,12 +2237,38 @@ public partial class MainWindow : Window
         finally { usageRefreshing.Remove(accountId); }
     }
 
-    private ContextMenu MakeAccountContextMenu(Account account)
+    private ContextMenu MakeAccountContextMenu(Account account, bool drawer = false)
     {
         var menu = new ContextMenu();
-        var delete = new MenuItem { Header = string.Format(Strings.ContextDeleteFmt, account.Name) };
+        var config = new MenuItem { Header = Strings.CdConfig };
+        config.Click += (_, _) => _ = OpenConfigAsync(account.Id);
+        menu.Items.Add(config);
+
+        var rename = new MenuItem { Header = Strings.CdRename };
+        rename.Click += (_, _) =>
+        {
+            editId = account.Id;
+            confirmDelId = -1;
+            if (!drawer) OpenDrawer();
+            RenderAccounts();
+        };
+        menu.Items.Add(rename);
+        menu.Items.Add(new Separator());
+
+        var delete = new MenuItem
+        {
+            Header = drawer ? Strings.CdDelete : string.Format(Strings.ContextDeleteFmt, account.Name),
+        };
         delete.Click += async (_, _) =>
         {
+            if (drawer)
+            {
+                // 展开列表里沿用行内确认态，避免误触直接删除。
+                confirmDelId = account.Id;
+                editId = -1;
+                RenderAccounts();
+                return;
+            }
             var result = MessageBox.Show(
                 string.Format(Strings.ConfirmDeleteFmt, account.Name), Strings.ConfirmDeleteTitle,
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
@@ -2223,6 +2374,7 @@ public partial class MainWindow : Window
         drawerAutoCollapsed = false;
         if (manual) drawerManuallyExpanded = true;
         UpdateSidebarLayout();
+        if (sessions != null) _ = RefreshStaleUsageAsync();
     }
 
     private void CloseDrawer(bool manual = true)

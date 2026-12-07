@@ -71,7 +71,7 @@ internal static class Program
             var column = (System.Windows.Controls.ColumnDefinition)window.FindName("SidebarCol");
             ((System.Windows.Controls.Button)window.FindName("BtnRailExpand")).RaiseEvent(
                 new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            if (column.Width.Value != 274) throw new InvalidOperationException("侧栏未展开");
+            if (column.Width.Value != 300) throw new InvalidOperationException("侧栏未展开");
             ((System.Windows.Controls.Button)window.FindName("BtnCollapse")).RaiseEvent(
                 new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             if (column.Width.Value != 56) throw new InvalidOperationException("侧栏未收起");

@@ -31,37 +31,55 @@ public enum UsageBand { Unknown, Normal, Warn, Danger }
 /// </summary>
 public static class UsageQuota
 {
-    /// <summary>刷新间隔：与 muse2api 的 quota 缓存一致，30 分钟内不重复读取。</summary>
+    /// <summary>成功刷新间隔：与 muse2api 的 quota 缓存一致，30 分钟内不重复读取。</summary>
     public static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(30);
+
+    /// <summary>失败重试间隔：页面/网络短暂异常不应把额度锁死半小时，3 分钟后即可补读。</summary>
+    public static readonly TimeSpan FailureRetryInterval = TimeSpan.FromMinutes(3);
 
     public const double WarnThreshold = 80;
     public const double DangerThreshold = 95;
 
     private static readonly string[] WeeklyKeywords =
-        { "weekly", "每周", "每週", "周额度", "周用量", "周限额" };
+    {
+        "weekly limit", "weekly usage", "weekly allowance", "weekly quota", "weekly",
+        "每周额度", "每周用量", "每周限额", "每週額度", "每週用量", "每週限額",
+        "周额度", "周用量", "周限额", "本周额度", "本周用量", "本週額度", "本週用量",
+    };
 
     private static readonly string[] TopupKeywords =
-        { "additional tokens", "extra tokens", "top-up", "topup", "top up", "额外", "附加", "加购" };
+    {
+        "additional tokens", "extra tokens", "bonus tokens", "additional allowance",
+        "extra allowance", "additional quota", "extra quota", "top-up", "topup", "top up",
+        "额外额度", "额外令牌", "額外額度", "額外令牌", "附加额度", "附加令牌",
+        "加购额度", "加購額度", "永久额度", "永久額度", "额外", "附加", "加购",
+    };
 
     private static readonly string[] PlanLabelKeywords =
-        { "current plan", "当前套餐", "目前套餐", "当前计划", "目前計劃" };
+        { "current plan", "your plan", "当前套餐", "目前套餐", "当前计划", "目前計劃", "套餐", "plan" };
 
     private static readonly string[] KnownPlans = { "Free", "Power", "Maximum" };
 
     // 「已用 37%」/「37% used」两种语序都认；最后才退到裸百分比。
     private static readonly Regex PercentAfterWord = new(
-        @"(?:used|已用|使用)\s*(\d{1,3}(?:\.\d+)?)\s*%",
+        @"(?:used|usage|已用|使用率|使用)\s*[:：]?\s*(\d{1,3}(?:\.\d+)?)\s*%",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex PercentBeforeWord = new(
-        @"(\d{1,3}(?:\.\d+)?)\s*%\s*(?:used|已用|使用)",
+        @"(\d{1,3}(?:\.\d+)?)\s*%\s*(?:used|usage|已用|使用率|使用)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RemainingPercentAfterWord = new(
+        @"(?:remaining|left|剩余|剩餘|还剩|還剩)\s*[:：]?\s*(\d{1,3}(?:\.\d+)?)\s*%",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex RemainingPercentBeforeWord = new(
+        @"(\d{1,3}(?:\.\d+)?)\s*%\s*(?:remaining|left|剩余|剩餘|还剩|還剩)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex BarePercent = new(
         @"(\d{1,3}(?:\.\d+)?)\s*%", RegexOptions.Compiled);
     private static readonly Regex TopupLeftParen = new(
-        @"[\(（]\s*([^()（）]{0,60}?(?:tokens?\s*left|剩余)[^()（）]{0,60}?)\s*[\)）]",
+        @"[\(（]\s*([^()（）]{0,60}?(?:tokens?\s*(?:left|remaining)|remaining\s*tokens?|剩余|剩餘|还剩|還剩)[^()（）]{0,60}?)\s*[\)）]",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex TopupLeftBare = new(
-        @"(\d[\d,.]*\s*[BMK]?\s*tokens?\s*left|剩余\s*\d[\d,.]*\s*[BMK]?)",
+        @"(\d[\d,.]*\s*[BMK]?\s*tokens?\s*(?:left|remaining)|remaining\s*\d[\d,.]*\s*[BMK]?\s*tokens?|(?:剩余|剩餘|还剩|還剩)\s*\d[\d,.]*\s*[BMK]?(?:\s*tokens?)?)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static double ClampPercent(double value)
@@ -118,13 +136,25 @@ public static class UsageQuota
 
     private static double? ExtractPercent(string line)
     {
-        foreach (var regex in new[] { PercentAfterWord, PercentBeforeWord, BarePercent })
+        foreach (var regex in new[] { PercentAfterWord, PercentBeforeWord })
         {
             var match = regex.Match(line);
             if (match.Success
                 && double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
                 return ClampPercent(value);
         }
+        // 「剩余 88% / 88% remaining」是剩余比例，界面展示的是已用比例，需换算。
+        foreach (var regex in new[] { RemainingPercentAfterWord, RemainingPercentBeforeWord })
+        {
+            var match = regex.Match(line);
+            if (match.Success
+                && double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var remaining))
+                return ClampPercent(100 - ClampPercent(remaining));
+        }
+        var bare = BarePercent.Match(line);
+        if (bare.Success
+            && double.TryParse(bare.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var bareValue))
+            return ClampPercent(bareValue);
         return null;
     }
 
@@ -145,6 +175,9 @@ public static class UsageQuota
         for (var i = 0; i < lines.Length; i++)
         {
             if (!PlanLabelKeywords.Any(k => lines[i].Contains(k, StringComparison.OrdinalIgnoreCase))) continue;
+            var sameLine = KnownPlans.FirstOrDefault(p =>
+                lines[i].Contains(p, StringComparison.OrdinalIgnoreCase));
+            if (sameLine != null) return sameLine;
             if (i + 1 < lines.Length && MatchKnownPlan(lines[i + 1]) is { } next) return next;
         }
         foreach (var line in lines)

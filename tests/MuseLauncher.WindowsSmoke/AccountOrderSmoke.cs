@@ -159,9 +159,9 @@ internal static class AccountOrderSmoke
     {
         Click(window, "BtnRailExpand");
         await FlushAsync(window);
-        Assert(((ColumnDefinition)window.FindName("SidebarCol")).Width.Value == 274
+        Assert(((ColumnDefinition)window.FindName("SidebarCol")).Width.Value == 300
             && ((FrameworkElement)window.FindName("DrawerContent")).IsVisible,
-            "Expanded drawer must actually be visible at 274px");
+            "Expanded drawer must actually be visible at 300px");
         AssertOrder(window, current, expected);
         AssertVerticalLayout(Panel(window, "AccountList"));
         Click(window, "BtnCollapse");

@@ -584,17 +584,23 @@ public sealed class AccountWebHost : IAsyncDisposable
         }
     }
 
+    /// <summary>额度隐藏读取结果：Text 为用量区文案；失败时 Status/LastProbeState/Detail 只含分类信息，不含页面全文。</summary>
+    public sealed record UsageFetchResult(string? Text, string Status, string? LastProbeState = null, string? Detail = null);
+
     /// <summary>
     /// 读取本账号的额度文案：在与本账号同一浏览器环境（同 profile / Cookie / 代理桥）里开一个
     /// 屏幕外不可见的 WebView2，打开 muse.ai 后按 UsageQuotaProbe 的步进脚本点开「设置 → 用量」，
-    /// 回传用量区 innerText 供 UsageQuota 解析。全程不触碰用户可见页；任何失败返回 null，
+    /// 回传用量区 innerText 供 UsageQuota 解析。全程不触碰用户可见页；失败返回分类状态，
     /// 调用方保留旧值不清占位。只能在 UI 线程调用（窗口与 WebView2 的线程亲和）。
     /// </summary>
-    public async Task<string?> FetchUsageTextAsync(CancellationToken cancellationToken = default)
+    public async Task<UsageFetchResult> FetchUsageAsync(CancellationToken cancellationToken = default)
     {
-        if (disposing || environment == null || Control.CoreWebView2 == null) return null;
+        if (disposing || environment == null || Control.CoreWebView2 == null)
+            return new UsageFetchResult(null, "host-unavailable");
         Window? window = null;
         WebView2? probe = null;
+        string? lastState = null;
+        string? lastDetail = null;
         try
         {
             probe = new WebView2 { DefaultBackgroundColor = ThemePalette.For(isDarkTheme).WebViewBgColor };
@@ -618,31 +624,48 @@ public sealed class AccountWebHost : IAsyncDisposable
             void OnNavCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
                 => navDone.TrySetResult(e.IsSuccess);
             probe.CoreWebView2.NavigationCompleted += OnNavCompleted;
+            bool navSuccess;
             try
             {
                 probe.CoreWebView2.Navigate(StartUrl);
-                await navDone.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+                navSuccess = await navDone.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+                return new UsageFetchResult(null, "nav-timeout", lastState, lastDetail);
             }
             finally { probe.CoreWebView2.NavigationCompleted -= OnNavCompleted; }
+            if (!navSuccess) return new UsageFetchResult(null, "nav-failed", lastState, lastDetail);
 
             var deadline = Environment.TickCount64 + UsageQuotaProbe.MaxWaitMs;
             while (Environment.TickCount64 < deadline)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (disposing) return null;
+                if (disposing) return new UsageFetchResult(null, "host-disposed", lastState, lastDetail);
                 var raw = await probe.CoreWebView2.ExecuteScriptAsync(UsageQuotaProbe.BuildStepScript());
-                if (UsageQuotaProbe.TryParseStepResult(raw, out var step) && step.State == UsageProbeState.Ready)
-                    return step.Text;
+                if (UsageQuotaProbe.TryParseStepResult(raw, out var step))
+                {
+                    lastState = step.State.ToString();
+                    lastDetail = step.Detail;
+                    if (step.State == UsageProbeState.Ready)
+                        return new UsageFetchResult(step.Text, "ready", lastState, lastDetail);
+                }
+                else
+                {
+                    lastState = UsageProbeState.Unknown.ToString();
+                    lastDetail = "script-result-invalid";
+                }
                 await Task.Delay(UsageQuotaProbe.PollIntervalMs, cancellationToken);
             }
-            Log.I("MuseUsage", $"fetch timeout id={AccountId}");
-            return null;
+            return new UsageFetchResult(null, "timeout", lastState, lastDetail);
         }
-        catch (OperationCanceledException) { return null; }
+        catch (OperationCanceledException)
+        {
+            return new UsageFetchResult(null, "cancelled", lastState, lastDetail);
+        }
         catch (Exception ex)
         {
-            Log.I("MuseUsage", $"fetch failed id={AccountId} type={ex.GetType().Name}");
-            return null;
+            return new UsageFetchResult(null, "exception", lastState, ex.GetType().Name);
         }
         finally
         {

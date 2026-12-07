@@ -335,6 +335,83 @@ public class SessionCoordinatorTest
         Assert.Equal(0, factory.OwnedCount);
     }
 
+    [Fact]
+    public async Task Ensure_CreatesBackgroundSessionWithoutChangingCurrent()
+    {
+        var factory = new SessionLifecycleFactory();
+        var coordinator = Coordinator(factory);
+        var current = (await coordinator.ActivateAsync(1, Initial))!;
+        var ensured = await coordinator.EnsureAsync(2, Initial);
+        var ensuredAgain = await coordinator.EnsureAsync(2, Initial);
+        var stillCurrent = coordinator.IsCurrent(1, current);
+        var snapshot = coordinator.Snapshot();
+        await coordinator.CloseAsync();
+
+        Assert.NotNull(ensured);
+        Assert.Same(ensured, ensuredAgain);
+        Assert.Equal(1, factory.CallsFor(2));
+        Assert.True(stillCurrent);
+        Assert.Equal(new long[] { 1, 2 }, snapshot.Keys.OrderBy(id => id));
+    }
+
+    [Fact]
+    public async Task Ensure_CapacityEvictsOldestNonCurrentOnly()
+    {
+        var factory = new SessionLifecycleFactory();
+        var coordinator = Coordinator(factory, capacity: 2);
+        var current = (await coordinator.ActivateAsync(1, Initial))!;
+        var second = (await coordinator.EnsureAsync(2, Initial))!;
+        var third = await coordinator.EnsureAsync(3, Initial);
+        var snapshot = coordinator.Snapshot();
+        var currentStillRegistered = coordinator.IsRegistered(1, current);
+        await coordinator.CloseAsync();
+
+        Assert.NotNull(third);
+        Assert.True(second.Disposed);
+        Assert.False(current.Disposed);
+        Assert.True(currentStillRegistered);
+        Assert.Equal(new long[] { 1, 3 }, snapshot.Keys.OrderBy(id => id));
+        Assert.Equal(2, factory.PeakOwned);
+    }
+
+    [Fact]
+    public async Task Ensure_SkipsWhileUserActivationIsPending()
+    {
+        var factory = new SessionLifecycleFactory();
+        var coordinator = Coordinator(factory);
+        await coordinator.ActivateAsync(1, Initial);
+        var plan = factory.PlanCreation(2, blocked: true);
+        var activation = coordinator.ActivateAsync(2, Initial);
+        await plan.Started.Task;
+        var ensured = await coordinator.EnsureAsync(3, Initial);
+        var callsForThird = factory.CallsFor(3);
+        plan.Release();
+        await activation;
+        await coordinator.CloseAsync();
+
+        Assert.Null(ensured);
+        Assert.Equal(0, callsForThird);
+    }
+
+    [Fact]
+    public async Task Ensure_ChangedConfigurationReplacesBackgroundSession()
+    {
+        var factory = new SessionLifecycleFactory();
+        var coordinator = Coordinator(factory);
+        var current = (await coordinator.ActivateAsync(1, Initial))!;
+        var original = (await coordinator.EnsureAsync(2, Initial))!;
+        var changed = new SessionLifecycleConfiguration("changed");
+        var replacement = await coordinator.EnsureAsync(2, changed);
+        var stillCurrent = coordinator.IsCurrent(1, current);
+        await coordinator.CloseAsync();
+
+        Assert.NotNull(replacement);
+        Assert.NotSame(original, replacement);
+        Assert.True(original.Disposed);
+        Assert.Equal(changed, replacement!.Configuration);
+        Assert.True(stillCurrent);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]

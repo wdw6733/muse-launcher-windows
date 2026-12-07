@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using MuseLauncher;
 using MuseLauncher.Core;
@@ -56,13 +57,13 @@ internal static class AvatarNavigationSmoke
             var rail = (Grid)InvokePrivate(window, "MakeRailAvatar", avatarAccount)!;
             var railTile = (Border)((Border)rail.Children[0]).Child;
             var row = (Border)InvokePrivate(window, "MakeDrawerRow", avatarAccount)!;
-            var drawerTile = ((DockPanel)row.Child).Children.OfType<Border>().Single();
+            var drawerTile = FindDescendants<Border>(row).First(border => border.Child is TextBlock { Text: "甲乙" });
             Assert(((TextBlock)railTile.Child).Text == "甲", "窄栏应截取同一账号头像的一个字符");
             Assert(((TextBlock)drawerTile.Child).Text == "甲乙", "展开栏应保留同一账号头像的两个字符");
             Console.WriteLine("PASS: actual rail/drawer renderers use one/two avatar characters");
 
             Click(window, "BtnRailExpand");
-            Assert(column.Width.Value == 274, "1200px 展开态侧栏应为 274px");
+            Assert(column.Width.Value == 300, "1200px 展开态侧栏应为 300px");
             window.Width = 900;
             await FlushAsync();
             Assert(column.Width.Value == 56, "宽度 900px 时展开侧栏应自动收起为 56px");
@@ -71,16 +72,16 @@ internal static class AvatarNavigationSmoke
             Assert(column.Width.Value == 56, "宽度 1050px 时侧栏应保持自动收起");
             window.Width = 1200;
             await FlushAsync();
-            Assert(column.Width.Value == 274, "宽度 1200px 时侧栏应恢复 274px");
-            Console.WriteLine("PASS: responsive sidebar 1200=>274, 900=>56, 1050=>56, 1200=>274");
+            Assert(column.Width.Value == 300, "宽度 1200px 时侧栏应恢复 300px");
+            Console.WriteLine("PASS: responsive sidebar 1200=>300, 900=>56, 1050=>56, 1200=>300");
 
             window.Width = 900;
             await FlushAsync();
             Click(window, "BtnRailExpand");
-            Assert(column.Width.Value == 274, "窄窗仍可手动展开侧栏");
+            Assert(column.Width.Value == 300, "窄窗仍可手动展开侧栏");
             window.Height = 740;
             await FlushAsync();
-            Assert(column.Width.Value == 274, "仅改变高度不能收起窄窗中手动展开的侧栏");
+            Assert(column.Width.Value == 300, "仅改变高度不能收起窄窗中手动展开的侧栏");
             window.Width = 1200;
             await FlushAsync();
             Console.WriteLine("PASS: height-only resize preserves manually expanded narrow sidebar");
@@ -94,13 +95,13 @@ internal static class AvatarNavigationSmoke
             Console.WriteLine("PASS: manual collapse does not reopen on resize");
 
             Click(window, "BtnRailExpand");
-            Assert(column.Width.Value == 274, "手动展开后侧栏应为 274px");
+            Assert(column.Width.Value == 300, "手动展开后侧栏应为 300px");
             SendKey(window, Key.F11);
             await FlushAsync();
             Assert(column.Width.Value == 0, "F11 应隐藏侧栏");
             SendKey(window, Key.F11);
             await FlushAsync();
-            Assert(column.Width.Value == 274, "退出 F11 应恢复展开状态");
+            Assert(column.Width.Value == 300, "退出 F11 应恢复展开状态");
 
             Click(window, "BtnHideSidebar");
             Assert(column.Width.Value == 4, "完全隐藏侧栏应保留 4px 边缘触发区");
@@ -120,7 +121,7 @@ internal static class AvatarNavigationSmoke
             {
                 RoutedEvent = Mouse.MouseEnterEvent,
             });
-            Assert(column.Width.Value == 274, "鼠标移入 4px 边缘应恢复展开侧栏");
+            Assert(column.Width.Value == 300, "鼠标移入 4px 边缘应恢复展开侧栏");
             Console.WriteLine("PASS: hidden 4px edge trigger and F11 state restoration");
 
             Assert(window.Accounts.All().Count == 0 && window.HostedSessions.Count == 0
@@ -133,6 +134,16 @@ internal static class AvatarNavigationSmoke
             window.Closed += (_, _) => closed.TrySetResult();
             window.Close();
             await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var descendant in FindDescendants<T>(child)) yield return descendant;
         }
     }
 

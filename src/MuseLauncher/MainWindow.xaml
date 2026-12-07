@@ -102,7 +102,7 @@
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- ======= 左侧栏容器（Column 0）：收起态(56px) / 展开态(274px)，与主区WebView水平并列，彻底避免Airspace覆盖问题 ======= -->
+        <!-- ======= 左侧栏容器（Column 0）：收起态(56px) / 展开态(300px)，与主区WebView水平并列，彻底避免Airspace覆盖问题 ======= -->
         <Border x:Name="SidebarBorder" Grid.Column="0" Background="#0F1114" BorderBrush="#23262D" BorderThickness="0,0,1,0">
             <Grid>
                 <!-- 完全收起时保留 4px 边缘触发区，鼠标移入恢复账号栏 -->
@@ -155,8 +155,8 @@
                     </ScrollViewer>
                 </DockPanel>
 
-                <!-- ======= 展开态：完整账号侧栏（274px） ======= -->
-                <DockPanel x:Name="DrawerContent" Width="274" LastChildFill="True" Visibility="Collapsed" Background="#121419">
+                <!-- ======= 展开态：完整账号侧栏（300px） ======= -->
+                <DockPanel x:Name="DrawerContent" Width="300" LastChildFill="True" Visibility="Collapsed" Background="#121419">
                     <!-- 标题栏：标题 + 日夜切换 + 收起按钮 -->
                     <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="14,16,12,4">
                         <StackPanel>
@@ -212,7 +212,7 @@
                                     Background="#151A22" Foreground="#E9EBEE" Padding="10,8" Margin="0,0,0,8"
                                     Cursor="Hand" Click="OnOpenGlobalSettingsClick"
                                     ToolTip="外观主题、自动审批等级、主任务面板、下载目录、凭证迁移与检查更新">
-                                <DockPanel LastChildFill="False" Width="226">
+                                <DockPanel LastChildFill="False" Width="252">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                         <TextBlock x:Name="GlobalSettingsLabel" Text="全局设置" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>

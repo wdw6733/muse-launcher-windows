@@ -77,6 +77,28 @@ public class UsageQuotaTest
     }
 
     [Fact]
+    public void Parse_UsageAndLimitsRemainingWording_ConvertsToUsedPercent()
+    {
+        var text = "Settings\nUsage & limits\nCurrent plan: Maximum\nWeekly limit\n63% remaining\nExtra tokens\n88% remaining (2B tokens remaining)";
+        Assert.True(UsageQuota.TryParsePageText(text, Now, out var snap));
+        Assert.Equal(37, snap.WeeklyUsedPct);
+        Assert.Equal(12, snap.TopupUsedPct);
+        Assert.Equal("2B tokens remaining", snap.TopupLeftLabel);
+        Assert.Equal("Maximum", snap.Plan);
+    }
+
+    [Fact]
+    public void Parse_ChineseQuotaAndPermanentWording_IsAccepted()
+    {
+        var text = "设置\n额度\n当前套餐：Power\n每周限额\n剩余 75%\n永久额度\n剩余 90%（还剩 5B tokens）";
+        Assert.True(UsageQuota.TryParsePageText(text, Now, out var snap));
+        Assert.Equal(25, snap.WeeklyUsedPct);
+        Assert.Equal(10, snap.TopupUsedPct);
+        Assert.Equal("还剩 5B tokens", snap.TopupLeftLabel);
+        Assert.Equal("Power", snap.Plan);
+    }
+
+    [Fact]
     public void Parse_WeeklyOnlyPage_ReturnsTrueWithTopupMissing()
     {
         var text = "Usage\nWeekly allowance\n8% used\nResets soon";
@@ -162,8 +184,8 @@ public class UsageQuotaTest
         cache.RecordSuccess(3, snap);
         cache.RecordFailure(3, Now.AddMinutes(40));
         Assert.Equal(snap, cache.Get(3));
-        Assert.False(cache.ShouldRefresh(3, Now.AddMinutes(69)));
-        Assert.True(cache.ShouldRefresh(3, Now.AddMinutes(70)));
+        Assert.False(cache.ShouldRefresh(3, Now.AddMinutes(42)));
+        Assert.True(cache.ShouldRefresh(3, Now.AddMinutes(43)));
     }
 
     [Fact]
@@ -172,8 +194,8 @@ public class UsageQuotaTest
         var cache = new UsageQuotaCache();
         cache.RecordFailure(9, Now);
         Assert.Null(cache.Get(9));
-        Assert.False(cache.ShouldRefresh(9, Now.AddMinutes(5)));
-        Assert.True(cache.ShouldRefresh(9, Now.AddMinutes(31)));
+        Assert.False(cache.ShouldRefresh(9, Now.AddMinutes(2)));
+        Assert.True(cache.ShouldRefresh(9, Now.AddMinutes(3)));
     }
 
     [Fact]
@@ -232,5 +254,21 @@ public class UsageQuotaTest
         Assert.Contains("clicked-usage", script);
         Assert.Contains("clicked-settings", script);
         Assert.Contains("JSON.stringify", script);
+        Assert.Contains("usage & limits", script);
+        Assert.Contains("usage and limits", script);
+        Assert.Contains("额度", script);
+        Assert.Contains("account settings", script);
+        Assert.Contains("RE_DANGER", script);
+        Assert.Contains("dialog-no-usage-entry", script);
+        Assert.Contains("no-settings-entry", script);
+    }
+
+    [Fact]
+    public void ProbeStep_WaitingDetail_IsPreservedForDiagnostics()
+    {
+        var raw = WrapAsScriptResult("{\"v\":1,\"state\":\"waiting\",\"detail\":\"no-settings-entry\"}");
+        Assert.True(UsageQuotaProbe.TryParseStepResult(raw, out var step));
+        Assert.Equal(UsageProbeState.Waiting, step.State);
+        Assert.Equal("no-settings-entry", step.Detail);
     }
 }

@@ -65,6 +65,9 @@ public sealed class SessionCoordinator<T, TConfig> : IAsyncDisposable where T : 
             && ReferenceEquals(resources.Peek(id), instance);
     }
 
+    /// <summary>是否有用户切换触发的激活正在创建；后台预载应避开，避免拖慢切号。</summary>
+    public bool HasPendingActivations { get { lock (sync) return pending.Count > 0; } }
+
     /// <summary>
     /// Selection changes synchronously, before any await. Only the latest request can
     /// publish; superseded/cancelled requests return null after cleaning up. A current
@@ -105,6 +108,117 @@ public sealed class SessionCoordinator<T, TConfig> : IAsyncDisposable where T : 
         Cancel(superseded);
         return activation == null ? Task.FromResult(cached) : ActivateCoreAsync(activation);
     }
+
+    /// <summary>
+    /// 后台预载/复用一个非当前会话（额度读取等）：不改变当前选择、不取消用户切换，
+    /// 仍走同一 lifecycleGate 与容量/LRU 淘汰，保证同一 profile 不会并发创建两份。
+    /// 已有同配置会话直接复用；配置变化时先淘汰旧会话再创建；容量满时淘汰最旧的
+    /// 非当前会话。创建期间若被切号改配置、失效、关闭或取消，迟到结果会被销毁并返回 null。
+    /// 有用户激活正在排队/创建时直接跳过（返回 null），不和切号抢创建槽。
+    /// </summary>
+    public async Task<T?> EnsureAsync(long id, TConfig configuration, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(id, 1);
+        var snapshot = snapshotConfiguration(configuration);
+        long version;
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(closed, this);
+            if (cancellationToken.IsCancellationRequested || pending.Count > 0) return null;
+            if (currentId == id)
+            {
+                // 当前账号只能走 ActivateAsync 发布；后台预载不接管当前选择。
+                return configurations.TryGetValue(id, out var currentConfiguration)
+                    && configurationComparer.Equals(currentConfiguration, snapshot)
+                    ? resources.Get(id)
+                    : null;
+            }
+            version = versions.GetValueOrDefault(id);
+            if (configurations.TryGetValue(id, out var previous)
+                && !configurationComparer.Equals(previous, snapshot))
+            {
+                versions[id] = version = version + 1;
+                DetachNoLock(id);
+            }
+            configurations[id] = snapshot;
+            versions[id] = version;
+            var cached = resources.Get(id);
+            if (cached != null) return cached;
+        }
+
+        try { await lifecycleGate.WaitAsync(cancellationToken); }
+        catch (OperationCanceledException) { return null; }
+        try
+        {
+            lock (sync)
+            {
+                if (!IsEnsureValidNoLock(id, version, snapshot, cancellationToken)) return null;
+                var cached = resources.Get(id);
+                if (cached != null) return cached;
+                ThrowIfCleanupFailedNoLock();
+            }
+
+            await DisposeDetachedAsync(id);
+            while (true)
+            {
+                T? victim;
+                lock (sync)
+                {
+                    if (!IsEnsureValidNoLock(id, version, snapshot, cancellationToken)) return null;
+                    ThrowIfCleanupFailedNoLock();
+                    if (owned.Count < capacity) break;
+                    victim = owned.Keys.FirstOrDefault(instance =>
+                        !ReferenceEquals(resources.Peek(owned[instance].Id), instance));
+                    if (victim == null)
+                    {
+                        var excluded = new HashSet<long> { id };
+                        if (currentId.HasValue) excluded.Add(currentId.Value);
+                        victim = resources.RemoveOldest(excluded)?.Value;
+                    }
+                    if (victim == null) return null;
+                }
+                await DisposeOwnedAsync(victim);
+            }
+
+            lock (sync)
+            {
+                if (!IsEnsureValidNoLock(id, version, snapshot, cancellationToken)) return null;
+                ThrowIfCleanupFailedNoLock();
+            }
+            T instance;
+            try
+            {
+                instance = await create(id, snapshot, cancellationToken);
+                if (instance == null) throw new InvalidOperationException("Session factory returned null.");
+            }
+            catch
+            {
+                lock (sync) { if (!IsEnsureValidNoLock(id, version, snapshot, cancellationToken)) return null; }
+                throw;
+            }
+
+            lock (sync)
+            {
+                if (!owned.TryAdd(instance, new(id, version)))
+                    throw new InvalidOperationException("Session factory returned an already owned instance.");
+                if (IsEnsureValidNoLock(id, version, snapshot, cancellationToken))
+                {
+                    resources.Put(id, instance);
+                    return instance;
+                }
+            }
+            await DisposeOwnedAsync(instance);
+            return null;
+        }
+        finally { lifecycleGate.Release(); }
+    }
+
+    private bool IsEnsureValidNoLock(long id, long version, TConfig configuration, CancellationToken token)
+        => !closed
+           && !token.IsCancellationRequested
+           && versions.GetValueOrDefault(id) == version
+           && configurations.TryGetValue(id, out var currentConfiguration)
+           && configurationComparer.Equals(currentConfiguration, configuration);
 
     /// <summary>
     /// Invalidates synchronously, then waits for old creation/disposal. A subsequent
