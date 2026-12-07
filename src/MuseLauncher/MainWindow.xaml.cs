@@ -172,6 +172,11 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => { toastTimer.Stop(); ToastPopup.IsOpen = false; };
         Loaded += async (_, _) =>
         {
+            if (store.IsLoginEnabled())
+            {
+                var login = new LoginWindow(store, palette) { Owner = this };
+                if (login.ShowDialog() != true) { Close(); return; }
+            }
             CheckStoreNotice();
             RenderAccounts();
             if (store.IsFullscreen()) ApplyFullscreen(true);
@@ -897,7 +902,11 @@ public partial class MainWindow : Window
             setSyncUsername: username => store.SetSyncUsername(username),
             setSyncAddresses: addresses => store.SetSyncAddresses(addresses),
             syncNow: SyncNowAsync,
-            getAccounts: () => store.All())
+            getAccounts: () => store.All(),
+            loginEnabled: store.IsLoginEnabled(),
+            loginUsername: store.GetLoginUsername(),
+            toggleLogin: () => { var next = !store.IsLoginEnabled(); store.SetLoginEnabled(next); return next; },
+            saveLoginCredentials: (user, pass) => store.SetLoginCredentials(user, pass))
         { Owner = this };
         dialog.ShowDialog();
     }

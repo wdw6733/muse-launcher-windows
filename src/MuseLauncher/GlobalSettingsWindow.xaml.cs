@@ -23,6 +23,9 @@ public partial class GlobalSettingsWindow : Window
     private readonly Action<string> setSyncAddresses;
     private readonly Func<Task<string>> syncNow;
     private readonly Func<IReadOnlyList<Account>> getAccounts;
+    private readonly Func<bool> toggleLogin;
+    private readonly Action<string, string> saveLoginCredentials;
+    private bool loginEnabled;
     private readonly CancellationTokenSource lifetime = new();
     private bool proxyChecking;
     private List<ProxyCheckRowData>? activeProxyRows;
@@ -67,9 +70,16 @@ public partial class GlobalSettingsWindow : Window
         Action<string> setSyncUsername,
         Action<string> setSyncAddresses,
         Func<Task<string>> syncNow,
-        Func<IReadOnlyList<Account>> getAccounts)
+        Func<IReadOnlyList<Account>> getAccounts,
+        bool loginEnabled,
+        string loginUsername,
+        Func<bool> toggleLogin,
+        Action<string, string> saveLoginCredentials)
     {
         this.getAccounts = getAccounts;
+        this.loginEnabled = loginEnabled;
+        this.toggleLogin = toggleLogin;
+        this.saveLoginCredentials = saveLoginCredentials;
         this.isDarkTheme = isDarkTheme;
         currentLanguagePref = LanguageHelper.Normalize(languagePref);
         this.taskBoardEnabled = taskBoardEnabled;
@@ -97,6 +107,7 @@ public partial class GlobalSettingsWindow : Window
         InitializeComponent();
         MaxHeight = SystemParameters.WorkArea.Height * 0.95;
         Closed += (_, _) => lifetime.Cancel();
+        LoginUserBox.Text = loginUsername ?? "admin";
         SyncKeyBox.Password = syncKey ?? "";
         SyncUserBox.Text = syncUsername ?? "";
         SyncAddrBox.Text = syncAddresses ?? "";
@@ -189,6 +200,7 @@ public partial class GlobalSettingsWindow : Window
 
         RefreshTaskBoardToggleVisual();
         RefreshSoundToggleVisual();
+        RefreshLoginToggleVisual();
         RefreshSyncToggleVisual();
 
         SubDownload.Text = string.IsNullOrWhiteSpace(currentDownloadDir) ? Strings.GsDownloadDefault : currentDownloadDir;
@@ -237,6 +249,26 @@ public partial class GlobalSettingsWindow : Window
         BtnSyncToggle.Foreground = syncEnabled ? Brushes.White : palette.Foreground;
     }
 
+    private void RefreshLoginToggleVisual()
+    {
+        BtnLoginToggle.Content = loginEnabled ? Strings.GsStateOn : Strings.GsStateOff;
+        BtnLoginToggle.Background = loginEnabled ? palette.Accent : palette.ButtonBg;
+        BtnLoginToggle.Foreground = loginEnabled ? Brushes.White : palette.Foreground;
+    }
+
+    private void OnLoginToggleClick(object sender, RoutedEventArgs e)
+    {
+        loginEnabled = toggleLogin();
+        RefreshLoginToggleVisual();
+    }
+
+    private void OnSaveLoginClick(object sender, RoutedEventArgs e)
+    {
+        saveLoginCredentials(LoginUserBox.Text.Trim(), LoginPasswordBox.Password);
+        LoginPasswordBox.Clear();
+        BtnSaveLogin.Content = "已保存";
+    }
+
     private void OnSyncToggleClick(object sender, RoutedEventArgs e)
     {
         syncEnabled = toggleSync();
@@ -260,11 +292,11 @@ public partial class GlobalSettingsWindow : Window
     {
         WindowChromeHelper.Apply(this, palette);
         Background = palette.DrawerBg;
-        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardSync, CardProxyCheck, CardDownload, CardCredentials, CardUpdate })
+        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardLogin, CardSync, CardProxyCheck, CardDownload, CardCredentials, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblSync, LblSyncKey, LblSyncUser, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title, TxtL4Title })
+        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblLogin, LblSync, LblSyncKey, LblSyncUser, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title, TxtL4Title })
             title.Foreground = palette.Foreground;
-        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc, TxtL4Desc })
+        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubLogin, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc, TxtL4Desc })
             sub.Foreground = palette.MutedText;
         foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnSyncNow, BtnProxyCheck })
         {

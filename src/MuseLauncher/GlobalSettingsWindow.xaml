@@ -148,6 +148,32 @@
             </DockPanel>
         </Border>
 
+        <!-- 客户端登录锁 -->
+        <Border x:Name="CardLogin" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+            <StackPanel>
+                <DockPanel LastChildFill="True">
+                    <Button x:Name="BtnLoginToggle" DockPanel.Dock="Right" Content="已开启" Style="{StaticResource SmallBtn}"
+                            VerticalAlignment="Center" Click="OnLoginToggleClick"/>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
+                        <TextBlock x:Name="LblLogin" Text="客户端登录" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="SubLogin"
+                                   Text="开启后启动先登录（默认 admin / admin + 动态 4 位验证码）；关闭后与原来一样直接进入。"
+                                   Foreground="#8A9099" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </DockPanel>
+                <TextBlock Text="登录用户名" Foreground="#C3C8D0" FontSize="12" Margin="0,10,0,0"/>
+                <TextBox x:Name="LoginUserBox" Margin="0,6,0,0"
+                         Background="#0F1114" Foreground="#E9EBEE" CaretBrush="#E9EBEE"
+                         BorderBrush="#23262D" BorderThickness="1" Padding="10,8" FontSize="13"/>
+                <TextBlock Text="新密码（留空不修改）" Foreground="#C3C8D0" FontSize="12" Margin="0,10,0,0"/>
+                <PasswordBox x:Name="LoginPasswordBox" Margin="0,6,0,0"
+                             Background="#0F1114" Foreground="#E9EBEE" CaretBrush="#E9EBEE"
+                             BorderBrush="#23262D" BorderThickness="1" Padding="10,8" FontSize="13"/>
+                <Button x:Name="BtnSaveLogin" Content="保存登录账号" Style="{StaticResource SmallBtn}"
+                        HorizontalAlignment="Right" Margin="0,10,0,0" Click="OnSaveLoginClick"/>
+            </StackPanel>
+        </Border>
+
         <!-- NAS 账号同步 -->
         <Border x:Name="CardSync" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
             <StackPanel>

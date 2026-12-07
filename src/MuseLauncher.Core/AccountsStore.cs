@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace MuseLauncher.Core;
 
 /// <summary>保存候选成功后才发布账号快照，ID 不复用，文件损坏不能静默当作首次运行。</summary>
@@ -350,6 +353,44 @@ public sealed class AccountsStore
             prefs.PutBoolean("autoApprove", clamped > AutoApproveHelper.LevelOff);
         }
     }
+
+    // ---------- 客户端登录锁（默认开启，默认账号 admin / admin） ----------
+
+    public bool IsLoginEnabled() { lock (gate) return prefs.GetBoolean("loginEnabled", true); }
+    public void SetLoginEnabled(bool value) { lock (gate) prefs.PutBoolean("loginEnabled", value); }
+
+    public string GetLoginUsername()
+    {
+        lock (gate)
+        {
+            var user = (prefs.GetString("loginUsername", "") ?? "").Trim();
+            return user.Length == 0 ? "admin" : user;
+        }
+    }
+
+    public void SetLoginCredentials(string? username, string? password)
+    {
+        lock (gate)
+        {
+            var user = (username ?? "").Trim();
+            if (user.Length > 0) prefs.PutString("loginUsername", user);
+            if (!string.IsNullOrEmpty(password)) prefs.PutString("loginPasswordHash", HashLoginPassword(password));
+        }
+    }
+
+    public bool VerifyLogin(string? username, string? password)
+    {
+        lock (gate)
+        {
+            if (!string.Equals((username ?? "").Trim(), GetLoginUsername(), StringComparison.Ordinal)) return false;
+            var stored = prefs.GetString("loginPasswordHash", "") ?? "";
+            if (stored.Length == 0) stored = HashLoginPassword("admin");
+            return string.Equals(stored, HashLoginPassword(password ?? ""), StringComparison.Ordinal);
+        }
+    }
+
+    private static string HashLoginPassword(string password)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("MuseLauncherLogin|" + password)));
 
     public bool IsTaskBoardEnabled() { lock (gate) return prefs.GetBoolean("taskBoardEnabled", false); }
     public void SetTaskBoardEnabled(bool value) { lock (gate) prefs.PutBoolean("taskBoardEnabled", value); }
