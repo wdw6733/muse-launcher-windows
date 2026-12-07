@@ -3,7 +3,7 @@ param([switch]$RunWindowsSmoke)
 $ErrorActionPreference = "Stop"
 Push-Location $PSScriptRoot
 try {
-    $version = "1.2.22"
+    $version = "1.2.23"
     $outDir = "publish/release-win-x64"
     $zip = "publish/MuseLauncher-win-x64-v$version.zip"
     Write-Host "== Core + loopback 协议回归 ==" -ForegroundColor Cyan

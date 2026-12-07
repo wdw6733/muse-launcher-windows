@@ -144,6 +144,8 @@ public static class AppUpdateHelper
                 continue;
             }
             if (line.StartsWith("```")) continue;
+            if (line.Contains("Full Changelog", StringComparison.OrdinalIgnoreCase)) continue;
+            if (line.Contains("/compare/", StringComparison.OrdinalIgnoreCase)) continue;
             // 去除 Markdown 标题前缀 # / ## / ###
             while (line.StartsWith('#')) line = line[1..].TrimStart();
             // 列表项统一为 •

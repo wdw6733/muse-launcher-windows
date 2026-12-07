@@ -39,7 +39,8 @@ jobs:
           if ($raw -notmatch '<Version>([^<]+)</Version>') { throw 'Version not found in csproj' }
           $tag = 'v' + $Matches[1]
           gh release upload $tag muse-launcher-windows.zip MuseLauncher-win-x64-patch.zip --clobber
+          if ($LASTEXITCODE -eq 0) { gh release edit $tag --notes-file release-notes.md }
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag muse-launcher-windows.zip MuseLauncher-win-x64-patch.zip --title "Muse Launcher Windows $tag" --generate-notes
+            gh release create $tag muse-launcher-windows.zip MuseLauncher-win-x64-patch.zip --title "Muse Launcher Windows $tag" --notes-file release-notes.md
             if ($LASTEXITCODE -ne 0) { throw 'gh release publish failed' }
           }
