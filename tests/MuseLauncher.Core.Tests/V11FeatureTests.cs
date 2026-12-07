@@ -223,7 +223,7 @@ public sealed class V11FeatureTests
         Assert.DoesNotContain("innerText", fg);
 
         Assert.Equal(AutoApproveHelper.LevelOff, AutoApproveHelper.ClampLevel(-5));
-        Assert.Equal(AutoApproveHelper.LevelFullBackground, AutoApproveHelper.ClampLevel(99));
+        Assert.Equal(AutoApproveHelper.LevelStrongReminder, AutoApproveHelper.ClampLevel(99));
     }
 
     [Fact]

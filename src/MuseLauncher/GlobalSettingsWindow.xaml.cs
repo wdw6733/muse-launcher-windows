@@ -115,6 +115,7 @@ public partial class GlobalSettingsWindow : Window
         RbLevel1.IsChecked = clamped == AutoApproveHelper.LevelForeground;
         RbLevel2.IsChecked = clamped == AutoApproveHelper.LevelMultiAccount;
         RbLevel3.IsChecked = clamped == AutoApproveHelper.LevelFullBackground;
+        RbLevel4.IsChecked = clamped == AutoApproveHelper.LevelStrongReminder;
     }
 
     private void ApplyLanguage()
@@ -136,6 +137,8 @@ public partial class GlobalSettingsWindow : Window
         TxtL2Desc.Text = Strings.GsAutoApproveL2Desc;
         TxtL3Title.Text = Strings.GsAutoApproveL3Title;
         TxtL3Desc.Text = Strings.GsAutoApproveL3Desc;
+        TxtL4Title.Text = Strings.GsAutoApproveL4Title;
+        TxtL4Desc.Text = Strings.GsAutoApproveL4Desc;
 
         LblTaskBoard.Text = Strings.GsTaskBoardTitle;
         SubTaskBoard.Text = Strings.GsTaskBoardSub;
@@ -259,9 +262,9 @@ public partial class GlobalSettingsWindow : Window
         Background = palette.DrawerBg;
         foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardSync, CardProxyCheck, CardDownload, CardCredentials, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblSync, LblSyncKey, LblSyncUser, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title })
+        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblSync, LblSyncKey, LblSyncUser, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title, TxtL4Title })
             title.Foreground = palette.Foreground;
-        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc })
+        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc, TxtL4Desc })
             sub.Foreground = palette.MutedText;
         foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnSyncNow, BtnProxyCheck })
         {
@@ -314,6 +317,7 @@ public partial class GlobalSettingsWindow : Window
 
     private int CurrentSelectedLevel()
     {
+        if (RbLevel4.IsChecked == true) return AutoApproveHelper.LevelStrongReminder;
         if (RbLevel3.IsChecked == true) return AutoApproveHelper.LevelFullBackground;
         if (RbLevel2.IsChecked == true) return AutoApproveHelper.LevelMultiAccount;
         if (RbLevel1.IsChecked == true) return AutoApproveHelper.LevelForeground;

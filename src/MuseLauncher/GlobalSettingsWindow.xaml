@@ -104,10 +104,17 @@
                     </StackPanel>
                 </RadioButton>
 
-                <RadioButton x:Name="RbLevel3" GroupName="AutoApproveLevel" Margin="0,0,0,0" Checked="OnLevelChecked">
+                <RadioButton x:Name="RbLevel3" GroupName="AutoApproveLevel" Margin="0,0,0,6" Checked="OnLevelChecked">
                     <StackPanel>
                         <TextBlock x:Name="TxtL3Title" Text="L3 · 全后台保活（最小化继续）" FontSize="12.5" FontWeight="SemiBold"/>
                         <TextBlock x:Name="TxtL3Desc" Text="即使最小化窗口或切去其他软件，所有已加载账号仍持续自动审批（永不挂起）。代价：内存与耗电占用最高。" FontSize="11" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </RadioButton>
+
+                <RadioButton x:Name="RbLevel4" GroupName="AutoApproveLevel" Margin="0,0,0,0" Checked="OnLevelChecked">
+                    <StackPanel>
+                        <TextBlock x:Name="TxtL4Title" Text="L4 · 强提醒 + 人工确认（安全版）" FontSize="12.5" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TxtL4Desc" Text="L3 基础上强识别继续/同意/确认类弹窗，响铃并汇总待确认，由你一键人工确认；删除与付款类绝不代点。" FontSize="11" TextWrapping="Wrap"/>
                     </StackPanel>
                 </RadioButton>
             </StackPanel>

@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -74,6 +76,7 @@ public partial class MainWindow : Window
 
     private readonly DispatcherTimer pendingPollTimer;
     private bool pendingPollRunning;
+    private readonly HashSet<string> strongReminderNotified = new();
     private long pendingPopupAccountId = -1;
     private readonly string profilesRoot;
     private readonly string avatarDirectory;
@@ -1556,18 +1559,64 @@ public partial class MainWindow : Window
                 if (store.FindById(id) is not { Logged: true }) continue;
                 var found = await host.DetectPendingRequestsAsync();
                 if (found == null) continue; // 本轮无法判定（挂起/非 muse 页/脚本异常）：保留旧状态
-                var changed = !PendingRequestDetector.SetsEqual(pendingRequests.GetValueOrDefault(id), found);
+                var previous = pendingRequests.GetValueOrDefault(id);
+                var changed = !PendingRequestDetector.SetsEqual(previous, found);
                 if (found.Count == 0) pendingRequests.Remove(id);
                 else pendingRequests[id] = found;
                 if (changed)
                 {
                     ApplyPendingBadge(id);
                     if (pendingPopupAccountId == id && PendingPopup.IsOpen) PopulatePendingPopup(id);
+                    if (autoApproveLevel >= AutoApproveHelper.LevelStrongReminder && found.Count > 0)
+                    {
+                        var oldKeys = new HashSet<string>((previous ?? Array.Empty<PendingRequest>()).Select(r => r.StableKey));
+                        var fresh = found.Where(r => !oldKeys.Contains(r.StableKey)).ToList();
+                        if (fresh.Count > 0 && fresh.Any(r => strongReminderNotified.Add(id + "|" + r.StableKey)))
+                            StrongPendingReminder(id, found.Count);
+                    }
                 }
             }
         }
         catch (Exception ex) { Log.I("MusePending", "poll failed: " + ex.GetType().Name); }
         finally { pendingPollRunning = false; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FlashWInfo
+    {
+        public uint cbSize;
+        public IntPtr hwnd;
+        public uint dwFlags;
+        public uint uCount;
+        public uint dwTimeout;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool FlashWindowEx(ref FlashWInfo info);
+
+    /// <summary>L4 安全版强提醒：响铃 + 闪任务栏 + Toast，确认仍由用户在待确认浮层一键人工完成。</summary>
+    private void StrongPendingReminder(long accountId, int count)
+    {
+        try { System.Media.SystemSounds.Exclamation.Play(); } catch { }
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero && !IsActive)
+            {
+                var info = new FlashWInfo
+                {
+                    cbSize = (uint)Marshal.SizeOf<FlashWInfo>(),
+                    hwnd = hwnd,
+                    dwFlags = 0x00000003 | 0x0000000C, // FLASHW_ALL | FLASHW_TIMERNOFG
+                    uCount = 0,
+                    dwTimeout = 0,
+                };
+                _ = FlashWindowEx(ref info);
+            }
+        }
+        catch { }
+        var name = store.FindById(accountId)?.Name ?? accountId.ToString();
+        Toast(Strings.F(nameof(Strings.PendingStrongReminderFmt), name, count));
     }
 
     private void OpenPendingPopup(long accountId, FrameworkElement anchor)

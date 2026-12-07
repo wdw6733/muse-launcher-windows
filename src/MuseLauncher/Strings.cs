@@ -33,6 +33,7 @@ public static class Strings
         AutoApproveHelper.LevelForeground => T(nameof(GsAutoApproveShortL1)),
         AutoApproveHelper.LevelMultiAccount => T(nameof(GsAutoApproveShortL2)),
         AutoApproveHelper.LevelFullBackground => T(nameof(GsAutoApproveShortL3)),
+        AutoApproveHelper.LevelStrongReminder => T(nameof(GsAutoApproveShortL4)),
         _ => T(nameof(GsAutoApproveShortL0)),
     };
 
@@ -168,10 +169,14 @@ public static class Strings
     public static string GsAutoApproveL2Desc => T(nameof(GsAutoApproveL2Desc));
     public static string GsAutoApproveL3Title => T(nameof(GsAutoApproveL3Title));
     public static string GsAutoApproveL3Desc => T(nameof(GsAutoApproveL3Desc));
+    public static string GsAutoApproveL4Title => T(nameof(GsAutoApproveL4Title));
+    public static string GsAutoApproveL4Desc => T(nameof(GsAutoApproveL4Desc));
     public static string GsAutoApproveShortL0 => T(nameof(GsAutoApproveShortL0));
     public static string GsAutoApproveShortL1 => T(nameof(GsAutoApproveShortL1));
     public static string GsAutoApproveShortL2 => T(nameof(GsAutoApproveShortL2));
     public static string GsAutoApproveShortL3 => T(nameof(GsAutoApproveShortL3));
+    public static string GsAutoApproveShortL4 => T(nameof(GsAutoApproveShortL4));
+    public static string PendingStrongReminderFmt => T(nameof(PendingStrongReminderFmt));
     public static string GsAutoApproveConfirmTitle => T(nameof(GsAutoApproveConfirmTitle));
     public static string GsAutoApproveConfirmMsgFmt => T(nameof(GsAutoApproveConfirmMsgFmt));
     public static string GsTaskBoardTitle => T(nameof(GsTaskBoardTitle));
@@ -556,7 +561,11 @@ public static class Strings
         [nameof(GsAutoApproveShortL0)] = "关闭",
         [nameof(GsAutoApproveShortL1)] = "仅当前页",
         [nameof(GsAutoApproveShortL2)] = "多账号同步",
+        [nameof(GsAutoApproveL4Title)] = "L4 · 强提醒 + 人工确认（安全版）",
+        [nameof(GsAutoApproveL4Desc)] = "L3 全后台保活基础上，强识别是否继续/同意/确认类弹窗：响铃、闪任务栏并汇总到待确认浮层，由你一键人工确认；删除与付款类只提醒、绝不代点。",
         [nameof(GsAutoApproveShortL3)] = "全后台保活",
+        [nameof(GsAutoApproveShortL4)] = "强提醒确认",
+        [nameof(PendingStrongReminderFmt)] = "{0} 有 {1} 项待确认，请点账号旁的待确认徽标处理",
         [nameof(GsAutoApproveConfirmTitle)] = "开启自动审批助手",
         [nameof(GsAutoApproveConfirmMsgFmt)] = "即将开启自动审批（L{0} · {1}）。\n\n程序会在 muse.ai 页面自动点击「始终允许 / 允许 / 审核」等审批按钮（拒绝族与历史记录不会被点击）。可随时在全局设置中降级或关闭。\n\n确认开启？",
         [nameof(GsTaskBoardTitle)] = "主任务面板",
@@ -937,7 +946,11 @@ public static class Strings
         [nameof(GsAutoApproveShortL0)] = "Off",
         [nameof(GsAutoApproveShortL1)] = "Active Tab",
         [nameof(GsAutoApproveShortL2)] = "Multi-Account",
+        [nameof(GsAutoApproveL4Title)] = "L4 · Strong Reminder + Manual Confirm",
+        [nameof(GsAutoApproveL4Desc)] = "L3 background keep-alive plus strong detection of continue/agree/confirm prompts: chime, taskbar flash, and one-click manual confirmation. Delete and payment prompts are never auto-clicked.",
         [nameof(GsAutoApproveShortL3)] = "Background",
+        [nameof(GsAutoApproveShortL4)] = "Strong Reminder",
+        [nameof(PendingStrongReminderFmt)] = "{0} has {1} pending confirmation(s); use the badge beside the account",
         [nameof(GsAutoApproveConfirmTitle)] = "Enable Auto-Approve Assistant",
         [nameof(GsAutoApproveConfirmMsgFmt)] = "About to enable Auto-Approve (L{0} · {1}).\n\nThe app will automatically click \"Always Allow / Allow / Review\" buttons on muse.ai (Deny and history items are never clicked). You can lower or disable it anytime in Global Settings.\n\nContinue?",
         [nameof(GsTaskBoardTitle)] = "Task Board",

@@ -17,14 +17,16 @@ public static class AutoApproveHelper
     public const int LevelForeground = 1;
     public const int LevelMultiAccount = 2;
     public const int LevelFullBackground = 3;
+    public const int LevelStrongReminder = 4;
 
-    public static int ClampLevel(int level) => Math.Clamp(level, LevelOff, LevelFullBackground);
+    public static int ClampLevel(int level) => Math.Clamp(level, LevelOff, LevelStrongReminder);
 
     public static string LevelShortName(int level) => ClampLevel(level) switch
     {
         LevelForeground => "仅当前页",
         LevelMultiAccount => "多账号同步",
         LevelFullBackground => "全后台保活",
+        LevelStrongReminder => "强提醒确认",
         _ => "关闭",
     };
 
