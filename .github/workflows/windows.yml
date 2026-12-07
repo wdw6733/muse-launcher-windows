@@ -29,7 +29,7 @@ jobs:
           $patchFiles = @('MuseLauncher.exe','MuseLauncher.dll','MuseLauncher.Core.dll','MuseLauncher.deps.json','MuseLauncher.runtimeconfig.json') |
             ForEach-Object { Join-Path 'publish/release-win-x64' $_ } |
             Where-Object { Test-Path $_ }
-          Compress-Archive -Path $patchFiles -DestinationPath patch.zip -Force
+          Compress-Archive -Path $patchFiles -DestinationPath MuseLauncher-win-x64-patch.zip -Force
       - name: Publish GitHub Release
         shell: pwsh
         env:
@@ -38,8 +38,8 @@ jobs:
           $raw = Get-Content src/MuseLauncher/MuseLauncher.csproj -Raw
           if ($raw -notmatch '<Version>([^<]+)</Version>') { throw 'Version not found in csproj' }
           $tag = 'v' + $Matches[1]
-          gh release upload $tag muse-launcher-windows.zip patch.zip --clobber
+          gh release upload $tag muse-launcher-windows.zip MuseLauncher-win-x64-patch.zip --clobber
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag muse-launcher-windows.zip patch.zip --title "Muse Launcher Windows $tag" --generate-notes
+            gh release create $tag muse-launcher-windows.zip MuseLauncher-win-x64-patch.zip --title "Muse Launcher Windows $tag" --generate-notes
             if ($LASTEXITCODE -ne 0) { throw 'gh release publish failed' }
           }
