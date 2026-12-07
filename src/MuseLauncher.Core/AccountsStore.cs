@@ -357,7 +357,26 @@ public sealed class AccountsStore
     // ---------- 客户端登录锁（默认开启，默认账号 admin / admin） ----------
 
     public bool IsLoginEnabled() { lock (gate) return prefs.GetBoolean("loginEnabled", true); }
-    public void SetLoginEnabled(bool value) { lock (gate) prefs.PutBoolean("loginEnabled", value); }
+    public void SetLoginEnabled(bool value)
+    {
+        lock (gate)
+        {
+            prefs.PutBoolean("loginEnabled", value);
+            if (!value) prefs.PutLong("loginPassedAt", 0);
+        }
+    }
+
+    // 登录免验：通过后 30 天内打开不再重复登录；改密码后失效
+    public void MarkLoginPassed(long unixMs) { lock (gate) prefs.PutLong("loginPassedAt", unixMs); }
+
+    public bool IsLoginRemembered(long unixMs)
+    {
+        lock (gate)
+        {
+            var at = prefs.GetLong("loginPassedAt", 0);
+            return at > 0 && unixMs >= at && unixMs - at < 30L * 24 * 3600 * 1000;
+        }
+    }
 
     public string GetLoginUsername()
     {
@@ -374,7 +393,11 @@ public sealed class AccountsStore
         {
             var user = (username ?? "").Trim();
             if (user.Length > 0) prefs.PutString("loginUsername", user);
-            if (!string.IsNullOrEmpty(password)) prefs.PutString("loginPasswordHash", HashLoginPassword(password));
+            if (!string.IsNullOrEmpty(password))
+            {
+                prefs.PutString("loginPasswordHash", HashLoginPassword(password));
+                prefs.PutLong("loginPassedAt", 0);
+            }
         }
     }
 
