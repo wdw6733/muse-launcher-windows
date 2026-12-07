@@ -364,11 +364,13 @@ public class SessionCoordinatorTest
         var third = await coordinator.EnsureAsync(3, Initial);
         var snapshot = coordinator.Snapshot();
         var currentStillRegistered = coordinator.IsRegistered(1, current);
+        var secondDisposed = second.Disposed;
+        var currentDisposed = current.Disposed;
         await coordinator.CloseAsync();
 
         Assert.NotNull(third);
-        Assert.True(second.Disposed);
-        Assert.False(current.Disposed);
+        Assert.True(secondDisposed);
+        Assert.False(currentDisposed);
         Assert.True(currentStillRegistered);
         Assert.Equal(new long[] { 1, 3 }, snapshot.Keys.OrderBy(id => id));
         Assert.Equal(2, factory.PeakOwned);
