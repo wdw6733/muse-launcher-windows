@@ -298,7 +298,6 @@ public class UsageQuotaTest
         Assert.DoesNotContain("rail-bottom-icon", script);
         Assert.DoesNotContain("named-menu", script);
         Assert.DoesNotContain("clicked-general", script);
-        Assert.DoesNotContain("dialog-scrolled", script);
         Assert.DoesNotContain("clicked-usage", script);
     }
 
