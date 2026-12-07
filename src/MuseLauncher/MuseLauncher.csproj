@@ -9,10 +9,10 @@
     <LangVersion>12</LangVersion>
     <RootNamespace>MuseLauncher</RootNamespace>
     <AssemblyName>MuseLauncher</AssemblyName>
-    <Version>1.2.15</Version>
-    <AssemblyVersion>1.2.15.0</AssemblyVersion>
-    <FileVersion>1.2.15.0</FileVersion>
-    <InformationalVersion>1.2.15</InformationalVersion>
+    <Version>1.2.16</Version>
+    <AssemblyVersion>1.2.16.0</AssemblyVersion>
+    <FileVersion>1.2.16.0</FileVersion>
+    <InformationalVersion>1.2.16</InformationalVersion>
     <Product>Muse 登录器 (Windows)</Product>
     <ApplicationIcon>app_icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>

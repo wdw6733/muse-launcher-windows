@@ -67,8 +67,12 @@ public static class UsageQuotaProbe
   'use strict';
 
   var SETTINGS_TEXTS = ['Settings', '設定', '设置'];
-  var RE_USAGE_SECTION = /^(Usage|用量|使用量)$/m;
+  var RE_USAGE_SECTION = /^(Usage|用量|使用量|使用情况|使用情況)$/m;
   var RE_USED_PCT = /(\d{1,3}(\.\d+)?\s*%\s*(used|已使用|已用)|(used|已使用|已用)\s*\d{1,3}(\.\d+)?\s*%)/i;
+  var RE_QUOTA_CONTEXT = /(weekly|additional tokens|extra tokens|free plan|power plan|maximum plan|每周|每週|额外|額外|免费计划|免費計劃|重置|resets)/i;
+  function hasQuotaText(text) {
+    return RE_USED_PCT.test(text) && (RE_USAGE_SECTION.test(text) || RE_QUOTA_CONTEXT.test(text));
+  }
   var MAX_TEXT = 20000;
 
   var probe = window.__museUsageProbe;
@@ -170,7 +174,7 @@ public static class UsageQuotaProbe
     if (nested) continue;
     sawDialog = true;
     var dialogText = dialog.innerText || '';
-    if (RE_USAGE_SECTION.test(dialogText) && RE_USED_PCT.test(dialogText)) {
+    if (hasQuotaText(dialogText)) {
       return result('ready', dialogText, 'dialog');
     }
     var textParts = [];
@@ -181,9 +185,13 @@ public static class UsageQuotaProbe
       if (part) textParts.push(part);
     }
     var dialogAllText = textParts.join('\n');
-    if (RE_USAGE_SECTION.test(dialogAllText) && RE_USED_PCT.test(dialogAllText)) {
+    if (hasQuotaText(dialogAllText)) {
       return result('ready', dialogAllText, 'dialog-textcontent');
     }
+    probe.dialogFlags = 'len=' + dialogAllText.length
+      + ' usage=' + (RE_USAGE_SECTION.test(dialogAllText) ? 1 : 0)
+      + ' used=' + (RE_USED_PCT.test(dialogAllText) ? 1 : 0)
+      + ' ctx=' + (RE_QUOTA_CONTEXT.test(dialogAllText) ? 1 : 0);
     if (probe.dialogScrolls < 6) {
       probe.dialogScrolls += 1;
       var generalTexts = ['General', '通用', '一般'];
@@ -206,7 +214,8 @@ public static class UsageQuotaProbe
       return result('waiting', null, scrolled ? 'dialog-scrolled' : 'dialog-general');
     }
   }
-  if (sawDialog) return result('waiting', null, 'dialog-no-usage-content');
+  if (sawDialog) return result('waiting', null,
+    'dialog-no-usage-content ' + (probe.dialogFlags || 'len=0'));
 
   // 2) 菜单已打开：在 menuitem 中找精确 Settings/設定/设置（自身或子 span/div，
   //    菜单项可能带 Ctrl+, 后缀）；兜底 [role=menu] 内 button/span/div 精确文案。
