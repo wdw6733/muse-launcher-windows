@@ -172,10 +172,11 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => { toastTimer.Stop(); ToastPopup.IsOpen = false; };
         Loaded += async (_, _) =>
         {
-            if (store.IsLoginEnabled())
+            if (store.IsLoginEnabled() && !store.IsLoginRemembered(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
             {
                 var login = new LoginWindow(store, palette) { Owner = this };
                 if (login.ShowDialog() != true) { Close(); return; }
+                store.MarkLoginPassed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             }
             CheckStoreNotice();
             RenderAccounts();
