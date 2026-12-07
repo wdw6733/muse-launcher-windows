@@ -93,4 +93,17 @@ public class UpdateCheckerTest
         Assert.Null(AppUpdateHelper.ParseReleaseJson("not json"));
         Assert.Null(AppUpdateHelper.ParseReleaseJson("{\"name\":\"no tag\"}"));
     }
+
+    [Fact]
+    public void ParseReleaseJson_PrefersPatchWithinSameMajorMinor()
+    {
+        const string json = """
+        {"tag_name":"v1.2.20","name":"x","body":"","html_url":"https://example.com",
+         "assets":[
+          {"name":"muse-launcher-windows.zip","browser_download_url":"https://example.com/full.zip","size":74000000},
+          {"name":"patch.zip","browser_download_url":"https://example.com/patch.zip","size":410000}]}
+        """;
+        Assert.Equal("patch.zip", AppUpdateHelper.ParseReleaseJson(json, "1.2.19")!.AssetName);
+        Assert.Equal("muse-launcher-windows.zip", AppUpdateHelper.ParseReleaseJson(json, "1.1.9")!.AssetName);
+    }
 }

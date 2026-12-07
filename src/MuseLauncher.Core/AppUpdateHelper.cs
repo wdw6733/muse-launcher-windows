@@ -62,8 +62,8 @@ public static class AppUpdateHelper
         return ComparePreRelease(remotePre!, currentPre!) > 0;
     }
 
-    /// <summary>解析 GitHub Releases latest JSON，优先选择主安装包 .zip（跳过 WindowsSmoke 测试包）。</summary>
-    public static ReleaseInfo? ParseReleaseJson(string? json)
+    /// <summary>解析 GitHub Releases latest JSON。同主.次版本优先小补丁包 patch.zip，否则全量包。</summary>
+    public static ReleaseInfo? ParseReleaseJson(string? json, string? currentVersion = null)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         try
@@ -103,6 +103,7 @@ public static class AppUpdateHelper
                     if (lower.Contains("smoke")) continue;
 
                     var score = 1;
+                    if (lower == "patch.zip" && SameMajorMinor(version, currentVersion)) score += 10;
                     if (lower.Contains("win-x64")) score += 3;
                     if (lower.StartsWith("muselauncher")) score += 2;
                     if (lower.Contains("muse-launcher")) score += 2;
@@ -153,6 +154,10 @@ public static class AppUpdateHelper
         }
         return sb.ToString().Trim();
     }
+
+    private static bool SameMajorMinor(string remote, string? current)
+        => TryParseVersion(remote, out var r, out _) && TryParseVersion(current, out var c, out _)
+           && r.Length >= 2 && c.Length >= 2 && r[0] == c[0] && r[1] == c[1];
 
     private static bool TryParseVersion(string? raw, out int[] parts, out string? preRelease)
     {

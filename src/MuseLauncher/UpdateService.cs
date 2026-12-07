@@ -123,7 +123,7 @@ public static class UpdateService
         using var response = await client.GetAsync(AppUpdateHelper.ReleasesApiUrl, timeout.Token);
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync(timeout.Token);
-        return AppUpdateHelper.ParseReleaseJson(json);
+        return AppUpdateHelper.ParseReleaseJson(json, CurrentVersion);
     }
 
     private static async Task<AppUpdateHelper.ReleaseInfo?> FetchDirectAsync(CancellationToken cancellationToken)
@@ -135,7 +135,7 @@ public static class UpdateService
         using var response = await client.GetAsync(AppUpdateHelper.ReleasesApiUrl, timeout.Token);
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync(timeout.Token);
-        return AppUpdateHelper.ParseReleaseJson(json);
+        return AppUpdateHelper.ParseReleaseJson(json, CurrentVersion);
     }
 
     private static async Task DownloadCoreAsync(
