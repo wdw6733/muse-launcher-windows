@@ -287,6 +287,9 @@ public class UsageQuotaTest
         Assert.Contains("mouseup", script);
         Assert.Contains("clientX", script);
         Assert.Contains("dialog-no-usage-content", script);
+        Assert.Contains("dialog-textcontent", script);
+        Assert.Contains("dialog-scrolled", script);
+        Assert.Contains("createTreeWalker", script);
         Assert.Contains("menu-no-settings-item", script);
         Assert.Contains("no-menu-entry", script);
         Assert.Contains("shortcut-ctrl-comma", script);

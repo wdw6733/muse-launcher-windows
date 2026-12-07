@@ -167,9 +167,12 @@ public sealed class AccountWebHost : IAsyncDisposable
         }
     }
 
-    private void AttachEvents()
+    /// <summary>
+    /// 给某个 WebView2 core 接本机代理桥的 Basic 认证应答。主页面与额度隐藏探针页都要接：
+    /// 预载账号的主页面从未导航、环境里没有缓存的代理凭证，探针页不接就会 nav-failed。
+    /// </summary>
+    private void AttachProxyAuth(CoreWebView2 core)
     {
-        var core = Core;
         core.BasicAuthenticationRequested += (_, e) =>
         {
             if (disposing || proxyBridge == null) return;
@@ -185,6 +188,12 @@ public sealed class AccountWebHost : IAsyncDisposable
             e.Response.UserName = proxyBridge.Username;
             e.Response.Password = proxyBridge.Password;
         };
+    }
+
+    private void AttachEvents()
+    {
+        var core = Core;
+        AttachProxyAuth(core);
         core.NewWindowRequested += (_, e) =>
         {
             e.Handled = true;
@@ -618,11 +627,16 @@ public sealed class AccountWebHost : IAsyncDisposable
             };
             window.Show();
             await probe.EnsureCoreWebView2Async(environment);
+            AttachProxyAuth(probe.CoreWebView2);
             cancellationToken.ThrowIfCancellationRequested();
 
             var navDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnNavCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
-                => navDone.TrySetResult(e.IsSuccess);
+            {
+                if (!e.IsSuccess)
+                    lastDetail = $"webError={e.WebErrorStatus} http={e.HttpStatusCode}";
+                navDone.TrySetResult(e.IsSuccess);
+            }
             probe.CoreWebView2.NavigationCompleted += OnNavCompleted;
             bool navSuccess;
             try

@@ -74,7 +74,7 @@ public static class UsageQuotaProbe
   var probe = window.__museUsageProbe;
   if (!probe) {
     probe = window.__museUsageProbe = {
-      step: 0, menuClicks: 0, settingsClicks: 0, shortcuts: 0,
+      step: 0, menuClicks: 0, settingsClicks: 0, shortcuts: 0, dialogScrolls: 0,
       lastMenuStep: -99, lastSettingsStep: -99, lastShortcutStep: -99
     };
   }
@@ -155,7 +155,9 @@ public static class UsageQuotaProbe
     }
   }
 
-  // 1) 对话框已打开：直接读可见 dialog/aria-modal 的 innerText。
+  // 1) 对话框已打开：读可见 dialog/aria-modal 文本。innerText 可能漏掉折叠线以下的
+  //    Usage 区（content-visibility/滚动容器），textContent 兜底；仍没有就点 General
+  //    并滚动对话框内的可滚动容器，下一轮再读。
   var rawDialogs = document.querySelectorAll('[role="dialog"],[aria-modal="true"]');
   var sawDialog = false;
   for (var d = 0; d < rawDialogs.length; d++) {
@@ -170,6 +172,38 @@ public static class UsageQuotaProbe
     var dialogText = dialog.innerText || '';
     if (RE_USAGE_SECTION.test(dialogText) && RE_USED_PCT.test(dialogText)) {
       return result('ready', dialogText, 'dialog');
+    }
+    var textParts = [];
+    var walker = document.createTreeWalker(dialog, NodeFilter.SHOW_TEXT);
+    var textNode;
+    while ((textNode = walker.nextNode())) {
+      var part = norm(textNode.nodeValue);
+      if (part) textParts.push(part);
+    }
+    var dialogAllText = textParts.join('\n');
+    if (RE_USAGE_SECTION.test(dialogAllText) && RE_USED_PCT.test(dialogAllText)) {
+      return result('ready', dialogAllText, 'dialog-textcontent');
+    }
+    if (probe.dialogScrolls < 6) {
+      probe.dialogScrolls += 1;
+      var generalTexts = ['General', '通用', '一般'];
+      var navItems = dialog.querySelectorAll('button,[role="button"],[role="tab"],li,a');
+      for (var g = 0; g < navItems.length; g++) {
+        if (isVisible(navItems[g]) && generalTexts.indexOf(norm(navItems[g].textContent)) >= 0) {
+          clickElement(navItems[g]);
+          break;
+        }
+      }
+      var scrollers = [dialog].concat([].slice.call(dialog.querySelectorAll('*')));
+      var scrolled = false;
+      for (var sc = 0; sc < scrollers.length; sc++) {
+        var el = scrollers[sc];
+        if (el.scrollHeight > el.clientHeight + 40 && el.clientHeight > 0) {
+          el.scrollTop = Math.min(el.scrollHeight, el.scrollTop + el.clientHeight);
+          scrolled = true;
+        }
+      }
+      return result('waiting', null, scrolled ? 'dialog-scrolled' : 'dialog-general');
     }
   }
   if (sawDialog) return result('waiting', null, 'dialog-no-usage-content');
