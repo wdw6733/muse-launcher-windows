@@ -30,6 +30,9 @@ public readonly record struct ResolvedProxy(string Address, ProxySource Source);
 public static class ProxyResolver
 {
     public static readonly TimeSpan AutoProbeTimeout = TimeSpan.FromMilliseconds(1500);
+    // 家里可达性按主机缓存：不在家时每次切号都白等 1.5 秒探测超时，缓存后直接落外面。
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (bool Reachable, DateTimeOffset At)> HomeProbeCache = new();
+    private static readonly TimeSpan HomeProbeCacheTtl = TimeSpan.FromMinutes(5);
     private static readonly Uri ProbeUri = new("https://www.gstatic.com/generate_204");
 
     /// <summary>
@@ -107,15 +110,25 @@ public static class ProxyResolver
                 : new ResolvedProxy(home, ProxySource.Home);
         }
         if (configuration == null) return Pick(outside, ProxySource.Outside, "", ProxySource.None);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(AutoProbeTimeout);
         bool reachable;
-        try
+        if (probe == null
+            && HomeProbeCache.TryGetValue(configuration.Host, out var cached)
+            && DateTimeOffset.UtcNow - cached.At < HomeProbeCacheTtl)
         {
-            reachable = await (probe ?? ProbeViaBridgeAsync)(configuration, timeout.Token).ConfigureAwait(false);
+            reachable = cached.Reachable;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception) { reachable = false; }
+        else
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(AutoProbeTimeout);
+            try
+            {
+                reachable = await (probe ?? ProbeViaBridgeAsync)(configuration, timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception) { reachable = false; }
+            if (probe == null) HomeProbeCache[configuration.Host] = (reachable, DateTimeOffset.UtcNow);
+        }
         return reachable
             ? new ResolvedProxy(home, ProxySource.Home)
             : Pick(outside, ProxySource.Outside, "", ProxySource.None);
