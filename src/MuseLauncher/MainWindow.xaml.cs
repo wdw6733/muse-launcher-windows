@@ -32,7 +32,7 @@ public partial class MainWindow : Window
         return brush;
     }
 
-    private const int MaxAliveWebviews = 8;
+    private const int MaxAliveWebviews = 6;
     private const int MinSplashMs = 150;
     private const int SplashTimeoutMs = 8000;
     private readonly AccountsStore store;
