@@ -155,7 +155,6 @@ public sealed class SessionCoordinator<T, TConfig> : IAsyncDisposable where T : 
                 if (!IsEnsureValidNoLock(id, version, snapshot, cancellationToken)) return null;
                 var cached = resources.Get(id);
                 if (cached != null) return cached;
-                ThrowIfCleanupFailedNoLock();
             }
 
             await DisposeDetachedAsync(id);
@@ -165,8 +164,7 @@ public sealed class SessionCoordinator<T, TConfig> : IAsyncDisposable where T : 
                 lock (sync)
                 {
                     if (!IsEnsureValidNoLock(id, version, snapshot, cancellationToken)) return null;
-                    ThrowIfCleanupFailedNoLock();
-                    if (owned.Count < capacity) break;
+                    if (owned.Count < capacity && cleanupFailures.Count == 0) break;
                     victim = owned.Keys.FirstOrDefault(instance =>
                         !ReferenceEquals(resources.Peek(owned[instance].Id), instance));
                     if (victim == null)
@@ -291,7 +289,6 @@ public sealed class SessionCoordinator<T, TConfig> : IAsyncDisposable where T : 
                     if (!IsValidNoLock(activation)) return null;
                     var cached = resources.Get(activation.Id);
                     if (cached != null) { current = cached; return cached; }
-                    ThrowIfCleanupFailedNoLock();
                 }
 
                 // Serial lifecycle work also prevents two generations using one profile
@@ -303,8 +300,7 @@ public sealed class SessionCoordinator<T, TConfig> : IAsyncDisposable where T : 
                     lock (sync)
                     {
                         if (!IsValidNoLock(activation)) return null;
-                        ThrowIfCleanupFailedNoLock();
-                        if (owned.Count < capacity) break;
+                        if (owned.Count < capacity && cleanupFailures.Count == 0) break;
                         victim = owned.Keys.FirstOrDefault(instance =>
                             !ReferenceEquals(resources.Peek(owned[instance].Id), instance));
                         if (victim == null)

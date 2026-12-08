@@ -943,7 +943,25 @@ public sealed class AccountWebHost : IAsyncDisposable
             }
             catch (TimeoutException)
             {
-                failure ??= new IOException("等待旧浏览器退出超时。账号数据未删除，请关闭其他使用此目录的窗口后重试。");
+                // 旧浏览器进程迟迟不退会毒化协调器的清理闩锁，后续所有账号都建不了环境。
+                // 强杀该账号自己的浏览器进程树后视为清理完成（profile 退出仍由 PendingProfileExits 守着）。
+                try
+                {
+                    using var proc = System.Diagnostics.Process.GetProcessById(browserProcessId.Value);
+                    proc.Kill(entireProcessTree: true);
+                    await browserExited.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    PendingProfileExits.TryRemove(profileDirectory, out _);
+                    Log.I("MuseWebview", $"browser process force-killed id={AccountId}");
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+                {
+                    // 进程已不存在，清理完成
+                    PendingProfileExits.TryRemove(profileDirectory, out _);
+                }
+                catch (TimeoutException)
+                {
+                    failure ??= new IOException("等待旧浏览器退出超时。账号数据未删除，请关闭其他使用此目录的窗口后重试。");
+                }
             }
         }
         else if (environment != null)
