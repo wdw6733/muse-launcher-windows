@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -21,6 +22,7 @@ public partial class GlobalSettingsWindow : Window
     private readonly Action<string> setSyncKey;
     private readonly Action<string> setSyncUsername;
     private readonly Action<string> setSyncAddresses;
+    private readonly Action<string> setCeoPlatformUrl;
     private readonly Func<Task<string>> syncNow;
     private readonly Func<IReadOnlyList<Account>> getAccounts;
     private readonly Func<bool> toggleLogin;
@@ -74,7 +76,9 @@ public partial class GlobalSettingsWindow : Window
         bool loginEnabled,
         string loginUsername,
         Func<bool> toggleLogin,
-        Action<string, string> saveLoginCredentials)
+        Action<string, string> saveLoginCredentials,
+        string ceoPlatformUrl,
+        Action<string> setCeoPlatformUrl)
     {
         this.getAccounts = getAccounts;
         this.loginEnabled = loginEnabled;
@@ -89,6 +93,7 @@ public partial class GlobalSettingsWindow : Window
         this.setSyncKey = setSyncKey;
         this.setSyncUsername = setSyncUsername;
         this.setSyncAddresses = setSyncAddresses;
+        this.setCeoPlatformUrl = setCeoPlatformUrl;
         this.syncNow = syncNow;
         currentDownloadDir = downloadDir ?? "";
         this.toggleTheme = toggleTheme;
@@ -112,6 +117,7 @@ public partial class GlobalSettingsWindow : Window
         SyncUserBox.Text = syncUsername ?? "";
         SyncAddrBox.Text = syncAddresses ?? "";
         SyncStatusText.Text = syncStatus ?? "";
+        CeoUrlBox.Text = CeoPlatformHelper.Normalize(ceoPlatformUrl);
         SelectLevelRadio(autoApproveLevel);
         suppressLevelEvents = false;
         ApplyLanguage();
@@ -163,6 +169,11 @@ public partial class GlobalSettingsWindow : Window
         LblSyncUser.Text = Strings.GsSyncUser;
         LblSyncAddr.Text = Strings.GsSyncAddr;
         BtnSyncNow.Content = Strings.GsSyncNow;
+
+        LblCeo.Text = Strings.GsCeoTitle;
+        SubCeo.Text = Strings.GsCeoSub;
+        LblCeoAddr.Text = Strings.GsCeoAddr;
+        BtnOpenCeo.Content = Strings.GsCeoOpen;
 
         LblProxyCheck.Text = Strings.GsProxyCheckTitle;
         SubProxyCheck.Text = Strings.GsProxyCheckSub;
@@ -281,6 +292,27 @@ public partial class GlobalSettingsWindow : Window
 
     private void OnSyncAddrChanged(object sender, TextChangedEventArgs e) => setSyncAddresses(SyncAddrBox.Text);
 
+    // CEO 平台地址：输入即保存（与同步字段同口径），打开时再校验 scheme
+    private void OnCeoUrlChanged(object sender, TextChangedEventArgs e) => setCeoPlatformUrl(CeoUrlBox.Text);
+
+    private void OnOpenCeoClick(object sender, RoutedEventArgs e)
+    {
+        var url = CeoPlatformHelper.Normalize(CeoUrlBox.Text);
+        if (!CeoPlatformHelper.IsValidHttpUrl(url))
+        {
+            MessageBox.Show(Strings.GsCeoInvalid, Strings.GsCeoTitle,
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        setCeoPlatformUrl(url);
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception)
+        {
+            MessageBox.Show(Strings.GsCeoOpenFailed, Strings.GsCeoTitle,
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private async void OnSyncNowClick(object sender, RoutedEventArgs e)
     {
         BtnSyncNow.IsEnabled = false;
@@ -292,13 +324,13 @@ public partial class GlobalSettingsWindow : Window
     {
         WindowChromeHelper.Apply(this, palette);
         Background = palette.DrawerBg;
-        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardLogin, CardSync, CardProxyCheck, CardDownload, CardCredentials, CardUpdate })
+        foreach (var card in new[] { CardTheme, CardLanguage, CardAutoApprove, CardTaskBoard, CardSound, CardLogin, CardSync, CardProxyCheck, CardDownload, CardCredentials, CardCeo, CardUpdate })
             card.Background = palette.CardBg;
-        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblLogin, LblSync, LblSyncKey, LblSyncUser, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title, TxtL4Title })
+        foreach (var title in new[] { LblTheme, LblLanguage, LblAutoApprove, LblTaskBoard, LblSound, LblLogin, LblSync, LblSyncKey, LblSyncUser, LblSyncAddr, LblProxyCheck, LblDownload, LblCredentials, LblCeo, LblCeoAddr, LblUpdate, TxtL0Title, TxtL1Title, TxtL2Title, TxtL3Title, TxtL4Title })
             title.Foreground = palette.Foreground;
-        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubLogin, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc, TxtL4Desc })
+        foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubLogin, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubCeo, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc, TxtL4Desc })
             sub.Foreground = palette.MutedText;
-        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnSyncNow, BtnProxyCheck })
+        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnSyncNow, BtnProxyCheck, BtnOpenCeo })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;

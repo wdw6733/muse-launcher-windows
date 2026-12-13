@@ -257,6 +257,24 @@
             </DockPanel>
         </Border>
 
+        <!-- CEO 平台 -->
+        <Border x:Name="CardCeo" Background="#151A22" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+            <StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="LblCeo" Text="CEO 平台" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock x:Name="SubCeo"
+                               Text="在系统默认浏览器中打开 Muse CEO 平台；地址保存即生效，留空恢复默认。"
+                               Foreground="#8A9099" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+                <TextBlock x:Name="LblCeoAddr" Text="平台地址" Foreground="#C3C8D0" FontSize="12" Margin="0,10,0,0"/>
+                <TextBox x:Name="CeoUrlBox" Margin="0,6,0,0" TextChanged="OnCeoUrlChanged"
+                         Background="#0F1114" Foreground="#E9EBEE" CaretBrush="#E9EBEE"
+                         BorderBrush="#23262D" BorderThickness="1" Padding="10,8" FontSize="13"/>
+                <Button x:Name="BtnOpenCeo" Content="打开 CEO 平台" Style="{StaticResource SmallBtn}"
+                        HorizontalAlignment="Right" Margin="0,10,0,0" Click="OnOpenCeoClick"/>
+            </StackPanel>
+        </Border>
+
         <!-- 版本与更新 -->
         <Border x:Name="CardUpdate" Background="#151A22" CornerRadius="10" Padding="14,11">
             <DockPanel LastChildFill="True">

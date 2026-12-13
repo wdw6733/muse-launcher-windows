@@ -215,6 +215,12 @@ public static class Strings
     public static string GsSyncUser => T(nameof(GsSyncUser));
     public static string GsSyncAddr => T(nameof(GsSyncAddr));
     public static string GsSyncNow => T(nameof(GsSyncNow));
+    public static string GsCeoTitle => T(nameof(GsCeoTitle));
+    public static string GsCeoSub => T(nameof(GsCeoSub));
+    public static string GsCeoAddr => T(nameof(GsCeoAddr));
+    public static string GsCeoOpen => T(nameof(GsCeoOpen));
+    public static string GsCeoInvalid => T(nameof(GsCeoInvalid));
+    public static string GsCeoOpenFailed => T(nameof(GsCeoOpenFailed));
     public static string GsSyncStatusNever => T(nameof(GsSyncStatusNever));
     public static string GsSyncStatusOkFmt => T(nameof(GsSyncStatusOkFmt));
     public static string GsSyncStatusFailFmt => T(nameof(GsSyncStatusFailFmt));
@@ -603,6 +609,12 @@ public static class Strings
         [nameof(GsSyncUser)] = "同步用户名（留空则用 muse）",
         [nameof(GsSyncAddr)] = "NAS 地址（逗号分隔，按顺序尝试）",
         [nameof(GsSyncNow)] = "立即同步",
+        [nameof(GsCeoTitle)] = "CEO 平台",
+        [nameof(GsCeoSub)] = "在系统默认浏览器中打开 Muse CEO 平台；地址保存即生效，留空恢复默认。",
+        [nameof(GsCeoAddr)] = "平台地址",
+        [nameof(GsCeoOpen)] = "打开 CEO 平台",
+        [nameof(GsCeoInvalid)] = "地址无效：请填写以 http:// 或 https:// 开头的地址。",
+        [nameof(GsCeoOpenFailed)] = "打开 CEO 平台失败，请检查系统默认浏览器。",
         [nameof(GsSyncStatusNever)] = "尚未同步",
         [nameof(GsSyncStatusOkFmt)] = "上次同步 {0}",
         [nameof(GsSyncStatusFailFmt)] = "同步失败：{0}",
@@ -988,6 +1000,12 @@ public static class Strings
         [nameof(GsSyncUser)] = "Sync username (blank = muse)",
         [nameof(GsSyncAddr)] = "NAS addresses (comma separated, tried in order)",
         [nameof(GsSyncNow)] = "Sync now",
+        [nameof(GsCeoTitle)] = "CEO Platform",
+        [nameof(GsCeoSub)] = "Opens the Muse CEO platform in your default browser. Changes save immediately; leave blank for the default.",
+        [nameof(GsCeoAddr)] = "Platform address",
+        [nameof(GsCeoOpen)] = "Open CEO Platform",
+        [nameof(GsCeoInvalid)] = "Invalid address: it must start with http:// or https://.",
+        [nameof(GsCeoOpenFailed)] = "Could not open the CEO platform. Check your default browser.",
         [nameof(GsSyncStatusNever)] = "Never synced",
         [nameof(GsSyncStatusOkFmt)] = "Last synced {0}",
         [nameof(GsSyncStatusFailFmt)] = "Sync failed: {0}",

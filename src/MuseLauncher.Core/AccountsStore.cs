@@ -454,6 +454,15 @@ public sealed class AccountsStore
     public string GetSyncAddresses() { lock (gate) return prefs.GetString("syncAddresses", DefaultSyncAddresses) ?? DefaultSyncAddresses; }
     public void SetSyncAddresses(string? addresses) { lock (gate) prefs.PutString("syncAddresses", (addresses ?? "").Trim()); }
 
+    // ---------- CEO 平台入口 ----------
+
+    /// <summary>CEO 平台地址：存了就用存的（去空白后非空），未存/存空回退 CeoPlatformHelper.DefaultUrl。</summary>
+    public string GetCeoPlatformUrl()
+    {
+        lock (gate) return CeoPlatformHelper.Normalize(prefs.GetString("ceoPlatformUrl", ""));
+    }
+    public void SetCeoPlatformUrl(string? url) { lock (gate) prefs.PutString("ceoPlatformUrl", (url ?? "").Trim()); }
+
     /// <summary>本机同步身份（写入同步文件 deviceId），首次读取时生成并持久化。</summary>
     public string GetSyncDeviceId()
     {

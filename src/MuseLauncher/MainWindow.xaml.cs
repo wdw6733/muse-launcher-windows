@@ -907,7 +907,9 @@ public partial class MainWindow : Window
             loginEnabled: store.IsLoginEnabled(),
             loginUsername: store.GetLoginUsername(),
             toggleLogin: () => { var next = !store.IsLoginEnabled(); store.SetLoginEnabled(next); return next; },
-            saveLoginCredentials: (user, pass) => store.SetLoginCredentials(user, pass))
+            saveLoginCredentials: (user, pass) => store.SetLoginCredentials(user, pass),
+            ceoPlatformUrl: store.GetCeoPlatformUrl(),
+            setCeoPlatformUrl: url => store.SetCeoPlatformUrl(url))
         { Owner = this };
         dialog.ShowDialog();
     }
