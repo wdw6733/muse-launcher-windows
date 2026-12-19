@@ -337,6 +337,34 @@ public static class PendingRequestDetector
   gather(APPROVAL_CARD_SEL, 0, candidates);
   gather(DIALOG_SEL, 1, candidates);
   gather(GROUP_SEL, 2, candidates);
+  // D 档（v1.3.8）：聊天内选项卡——工人用选项按钮反问确认（如「设每天定时清理/不用定时」），
+  // 容器类名是哈希、匹配不到语义选择器。找 2-4 个整句按钮的共同父级：
+  // 按钮文本 4-60 字、父级文本约等于按钮文本之和、且不在输入区/导航里。
+  var RE_UI_CHROME = /^(发送|停止|复制|重试|编辑|删除|分享|点赞|踩|send|stop|copy|retry|edit|share)$/i;
+  var allBtns = document.querySelectorAll('button,[role="button"]');
+  var byParent = new Map();
+  for (var bi = 0; bi < allBtns.length; bi++) {
+    var btn = allBtns[bi];
+    if (!isVisible(btn)) continue;
+    var bt = textOf(btn);
+    if (bt.length < 4 || bt.length > 60 || RE_UI_CHROME.test(bt)) continue;
+    if (btn.closest && btn.closest('header,nav,footer,form,[contenteditable="true"]')) continue;
+    var parent = btn.parentElement;
+    for (var up = 0; up < 2 && parent; up++) {
+      if (!byParent.has(parent)) byParent.set(parent, []);
+      byParent.get(parent).push(btn);
+      parent = parent.parentElement;
+    }
+  }
+  byParent.forEach(function (btns, parent) {
+    var uniq = Array.from(new Set(btns));
+    if (uniq.length < 2 || uniq.length > 4) return;
+    var sum = 0;
+    for (var i = 0; i < uniq.length; i++) sum += textOf(uniq[i]).length;
+    var parentLen = textOf(parent).length;
+    if (parentLen > sum + 40) return;
+    candidates.push({ el: parent, tier: 3 });
+  });
 
   // 同一元素多档命中只取最高档；容器互相嵌套时只保留最内层（更精确的那张卡）。
   var byEl = new Map();
@@ -361,6 +389,8 @@ public static class PendingRequestDetector
       if (buttons.length < 1) continue;
     } else if (kept[k].tier === 1) {
       if (buttons.length < 1 || !hasConfirmButton(buttons)) continue;
+    } else if (kept[k].tier === 3) {
+      if (buttons.length < 2 || buttons.length > 4) continue;
     } else {
       if (buttons.length < 2) continue;
       if (!hasConfirmButton(buttons) && !hasQuestionText(container, buttons)) continue;
