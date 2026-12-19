@@ -455,6 +455,27 @@ public class ComposerScriptTest
         Assert.Contains("window.__pmoInjectResult", script);
         Assert.Contains("__pmoInjectResult", ComposerScript.BuildInjectPollScript());
     }
+
+    [Fact]
+    public void ParseInjectResult_ReadsSubmitViaAndAttempts()
+    {
+        var json = "{\"ok\":true,\"reason\":\"\",\"written\":88,\"viaButton\":true,\"composerLeft\":0,"
+                   + "\"submitted\":true,\"submitVia\":\"button\",\"attempts\":\"button\"}";
+        Assert.True(ComposerScript.TryParseInjectResult(JsonSerializer.Serialize(json), out var result));
+        Assert.Equal("button", result.SubmitVia);
+        Assert.Equal("button", result.Attempts);
+    }
+
+    [Fact]
+    public void InjectScript_HasInvisibleSendButtonFallback()
+    {
+        // 窗口未打开/页面后台时发送按钮 rect 为 0，必须有忽略尺寸的第二遍查找，
+        // 否则退化为合成 Enter 被 React 忽略（inject-not-submitted）。
+        var script = ComposerScript.BuildInjectScript("hi");
+        Assert.Contains("styleShown", script);
+        Assert.Contains("button-retry", script);
+        Assert.Contains("submitVia", script);
+    }
 }
 
 public class HttpMicroServerTest
