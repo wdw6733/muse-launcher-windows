@@ -1,6 +1,2 @@
-- 审批代理补完：页面弹窗的「问题 + 选项」进入规则引擎，可用 detail_regex 按内容放行/拒绝/升级
-- 升级项落 approval 详情（问题、选项），支持一次批量裁决 POST /v1/tasks/approve-all
-- 自动点击上限 6 次，超过改判 approval-unresolved 升级，不再死循环点弹窗
-- 预算熔断补完：tokens 按回复长度估算、calls 按快照次数，超限自动中断并标注 token-budget / call-budget
-- 账号节流：60 秒内最多派 6 次，连续失败指数冷却（30s→15min），GET /v1/health 可看 cooling_accounts
-- 新增 GET /v1/stats：自动放行/升级/拒绝计数、规则命中分布、限速拦截次数
+- 修复编排引擎跨线程访问 WebView2 控件导致的 tick-error 崩溃（accounts 返回空、health 报错）
+- 编排引擎异常日志改为记录完整堆栈，便于定位问题
