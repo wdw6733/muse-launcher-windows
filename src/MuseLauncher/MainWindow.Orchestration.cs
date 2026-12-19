@@ -280,9 +280,20 @@ public partial class MainWindow : IWorkerHosts
         try
         {
             if (host.IsSuspended) host.ResumeIfSuspended();
-            var raw = await host.Core.ExecuteScriptAsync(ComposerScript.BuildInjectScript(text))
-                .WaitAsync(TimeSpan.FromSeconds(40), token);
-            return ComposerScript.TryParseInjectResult(raw, out var result) ? result : null;
+            // ExecuteScriptAsync 不等待 Promise：注入脚本把结果存 window 变量，这里轮询取回。
+            await host.Core.ExecuteScriptAsync(ComposerScript.BuildInjectScript(text))
+                .WaitAsync(TimeSpan.FromSeconds(20), token);
+            for (var i = 0; i < 60; i++)
+            {
+                await Task.Delay(250, token);
+                var raw = await host.Core.ExecuteScriptAsync(ComposerScript.BuildInjectPollScript())
+                    .WaitAsync(TimeSpan.FromSeconds(10), token);
+                if (ComposerScript.UnwrapScriptString(raw).Length == 0) continue;
+                if (ComposerScript.TryParseInjectResult(raw, out var result)) return result;
+                return new ComposerScript.InjectResult(false,
+                    "unparsable:" + (raw.Length > 120 ? raw[..120] : raw), false, false, 0, 0);
+            }
+            return new ComposerScript.InjectResult(false, "inject-timeout", false, false, 0, 0);
         }
         catch (TimeoutException)
         {
