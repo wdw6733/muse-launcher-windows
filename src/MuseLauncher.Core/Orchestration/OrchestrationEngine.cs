@@ -225,7 +225,8 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
             var injected = await hosts.InjectAsync(target.Id, directive, token);
             if (injected == null || !injected.Ok)
             {
-                Ledger.MarkFailed(taskId, "inject:" + (injected?.Reason ?? "null"), NowMs());
+                Ledger.MarkFailed(taskId, "inject:" + (injected?.Reason ?? "null")
+                    + $" written={injected?.Written ?? 0} left={injected?.ComposerLeft ?? 0}", NowMs());
                 OnAccountFailure(target.Id);
                 Stats.RecordFailed();
                 return;
