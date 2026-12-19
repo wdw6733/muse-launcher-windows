@@ -149,6 +149,15 @@ public partial class MainWindow : IWorkerHosts
 
     public IReadOnlyList<WorkerAccountInfo> ListAccounts()
     {
+        // 编排引擎在后台线程调用本方法，而 IsBusyInBackground 会访问 WebView2 控件，
+        // 必须回 UI 线程执行，否则跨线程抛 InvalidOperationException。
+        if (!Dispatcher.CheckAccess())
+            return Dispatcher.Invoke(ListAccountsCore);
+        return ListAccountsCore();
+    }
+
+    private IReadOnlyList<WorkerAccountInfo> ListAccountsCore()
+    {
         var hosted = sessions?.Snapshot() ?? new Dictionary<long, AccountWebHost>();
         var list = new List<WorkerAccountInfo>();
         foreach (var account in store.All())
