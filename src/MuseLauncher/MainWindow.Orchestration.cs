@@ -222,7 +222,7 @@ public partial class MainWindow : IWorkerHosts
         if (sessions.Snapshot().TryGetValue(accountId, out var existing) && !existing.IsDisposed)
         {
             if (existing.IsSuspended) existing.ResumeIfSuspended();
-            return true;
+            return await EnsureChatPageAsync(existing, accountId, token);
         }
         if (sessions.HasPendingActivations) return false;
 
@@ -241,7 +241,7 @@ public partial class MainWindow : IWorkerHosts
             }
             if (host.IsSuspended) host.ResumeIfSuspended();
             RefreshVisibleState();
-            return true;
+            return await EnsureChatPageAsync(host, accountId, token);
         }
         catch (OperationCanceledException) { return false; }
         catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
@@ -249,6 +249,50 @@ public partial class MainWindow : IWorkerHosts
             Log.I("MusePMO", $"ensure failed id={accountId} type={ex.GetType().Name}");
             return false;
         }
+    }
+
+
+    /// <summary>派单前自动切到聊天页：不在 muse.ai 或找不到输入框时导航回主页并等输入框出现，
+    /// 不靠用户手动打开窗口（composer-not-found 的根源）。最长等约 20 秒。</summary>
+    private async Task<bool> EnsureChatPageAsync(AccountWebHost host, long accountId, CancellationToken token)
+    {
+        var navigated = false;
+        for (var i = 0; i < 40; i++)
+        {
+            if (closing || host.IsDisposed || host.Control.CoreWebView2 == null) return false;
+            if (host.IsSuspended) host.ResumeIfSuspended();
+            var onMuse = MuseUrlHelper.IsMusePage(host.CurrentUrl);
+            if (onMuse)
+            {
+                try
+                {
+                    var raw = await host.Core.ExecuteScriptAsync(ComposerScript.BuildSnapshotScript())
+                        .WaitAsync(TimeSpan.FromSeconds(10), token);
+                    if (ComposerScript.TryParseSnapshot(raw, out var snap) && snap.ComposerFound)
+                        return true;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+                {
+                    Log.I("MusePMO", $"chatpage probe failed id={accountId} type={ex.GetType().Name}");
+                }
+            }
+            // 不在 Muse 页立即导航；在 Muse 页但无输入框（设置/库等子页）等 3 秒仍无也导航主页。
+            if (!navigated && (!onMuse || i >= 6))
+            {
+                navigated = true;
+                Log.I("MusePMO", $"chatpage navigate-home id={accountId} url={host.CurrentUrl}");
+                try { host.Navigate(AccountWebHost.StartUrl); }
+                catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+                {
+                    Log.I("MusePMO", $"chatpage navigate failed id={accountId} type={ex.GetType().Name}");
+                    return false;
+                }
+            }
+            await Task.Delay(500, token);
+        }
+        Log.I("MusePMO", $"chatpage timeout id={accountId} url={host.CurrentUrl}");
+        return false;
     }
 
     private async Task<ComposerScript.ComposerSnapshot?> SnapshotWorkerCoreAsync(long accountId, CancellationToken token)
