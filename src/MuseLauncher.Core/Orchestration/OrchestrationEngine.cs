@@ -142,7 +142,7 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
             catch (OperationCanceledException) { break; }
             catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
             {
-                LogLine("tick-error " + ex.GetType().Name);
+                LogLine("tick-error " + ex.ToString());
             }
             try { await Task.Delay(tickIntervalMs, token); }
             catch (OperationCanceledException) { break; }
