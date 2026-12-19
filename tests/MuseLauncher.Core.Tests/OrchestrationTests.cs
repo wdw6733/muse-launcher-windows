@@ -359,6 +359,25 @@ public class OrchestrationDirectiveTest
     }
 
     [Fact]
+    public void Parse_SkipsDirectiveExampleBlock()
+    {
+        // 页面尾部文本含指令正文示例块时不能误判为真结果
+        var tail = "成功：[PMO-RESULT]{\"ok\":true,\"summary\":\"一句话结论\",\"artifacts\":[\"产出物或落地位置\"]}[/PMO-RESULT]";
+        var parsed = OrchestrationDirective.Parse(tail);
+        Assert.Equal(DirectiveOutcome.None, parsed.Outcome);
+    }
+
+    [Fact]
+    public void Parse_TailWithExampleThenRealResult_PicksReal()
+    {
+        var tail = "成功：[PMO-RESULT]{\"ok\":true,\"summary\":\"一句话结论\"}[/PMO-RESULT]\n"
+            + "已完成。[PMO-RESULT]{\"ok\":true,\"summary\":\"文件已建\"}[/PMO-RESULT]";
+        var parsed = OrchestrationDirective.Parse(tail);
+        Assert.Equal(DirectiveOutcome.Result, parsed.Outcome);
+        Assert.Equal("文件已建", parsed.Summary);
+    }
+
+    [Fact]
     public void Parse_HandlesMissingClosingTag()
     {
         var parsed = OrchestrationDirective.Parse("[PMO-RESULT]{\"ok\":true,\"summary\":\"截断\"}");
