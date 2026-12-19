@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Windows.Interop;
 using System.Windows;
 using MuseLauncher.Core;
 using MuseLauncher.Core.Orchestration;
@@ -16,6 +18,9 @@ public partial class MainWindow : IWorkerHosts
         new("(允许|批准|同意|授权|allow|approve|permit)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex DenyOptionPattern =
         new("(拒绝|不允许|取消|reject|deny|cancel|never)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>v1.3.8 不抢屏：正在后台渲染的编排任务账号（当前账号下层，真实尺寸被遮住）。仅 UI 线程访问。</summary>
+    private readonly HashSet<long> backgroundRenderAccounts = new();
 
     private OrchestrationEngine? orchestrator;
     private OrchestrationPaths? orchestrationPaths;
@@ -186,8 +191,18 @@ public partial class MainWindow : IWorkerHosts
     public Task<bool> StopAsync(long accountId, CancellationToken token)
         => Dispatcher.InvokeAsync(() => StopWorkerCoreAsync(accountId)).Task.Unwrap();
 
-    public Task<int> ApprovePendingAsync(long accountId, int maxClicks, CancellationToken token)
-        => Dispatcher.InvokeAsync(() => ApproveWorkerCoreAsync(accountId, maxClicks)).Task.Unwrap();
+    public Task<int> ApprovePendingAsync(long accountId, int maxClicks, string intent, CancellationToken token)
+        => Dispatcher.InvokeAsync(() => ApproveWorkerCoreAsync(accountId, maxClicks, intent)).Task.Unwrap();
+
+    public Task ReleaseBackgroundAsync(long accountId)
+        => Dispatcher.InvokeAsync(() =>
+        {
+            if (backgroundRenderAccounts.Remove(accountId))
+            {
+                Log.I("MusePMO", $"background-render release id={accountId}");
+                RefreshVisibleState();
+            }
+        }).Task;
 
     public Task<PendingApprovalInfo?> GetPendingApprovalAsync(long accountId, CancellationToken token)
         => Dispatcher.InvokeAsync(() => PendingApprovalCoreAsync(accountId)).Task.Unwrap();
@@ -214,37 +229,31 @@ public partial class MainWindow : IWorkerHosts
     }
 
     /// <summary>
-    /// 派单前把目标账号窗口切到前台激活（v1.3.7 定版）。
-    /// 真机实证：账号窗口未打开/页面不可见时，输入框能写进文本，
-    /// 但发送按钮恒找不到、合成 Enter 事件 React 不认，inject-not-submitted。
-    /// 不可见页面注入发送这条路走不通，不再加选择器兜底；
-    /// 改为先 SwitchTo 目标账号让页面真实可见，再注入（via=button 已实证成功）。
-    /// 执行期间保持该账号在前台，结果回收与审批自动点都在可见页面进行；
-    /// 任务完成后不自动切回，避免执行中途页面变不可见导致审批/回收漏检。
+    /// v1.3.8 不抢屏定版：派单执行全程不切用户屏幕。
+    /// 用户在主号发号施令，工人窗口切到前台很乱、他不想看。
+    /// 做法：目标账号 WebView 在当前账号下层后台渲染——Visibility=Visible 且有真实
+    /// 布局尺寸（发送按钮找得到、via=button 成立），但被当前账号页完全遮住，
+    /// 用户看到的页签、窗口焦点都不变；主窗口绝不 Show/Activate 抢前台。
+    /// 窗口最小化/隐藏时用 SW_SHOWNOACTIVATE 无激活恢复并沉到最底层，
+    /// 只为让 WebView 有真实尺寸，不抢焦点、不盖用户当前窗口。
     /// </summary>
     private async Task<bool> ActivateWorkerWindowAsync(long accountId, CancellationToken token)
     {
         if (closing || sessions == null) return false;
         try
         {
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            if (!IsVisible) Show();
-            Activate();
-            if (viewState.AccountId != accountId || !viewState.CanShowWebView)
-            {
-                Log.I("MusePMO", $"activate-window id={accountId} from={viewState.AccountId?.ToString() ?? "none"}");
-                await SwitchTo(accountId, animate: false);
-            }
-            // 等页面真正可见：当前账号一致、WebView 可显示、控件 Visibility=Visible。
+            RestoreWindowWithoutActivating();
+            if (backgroundRenderAccounts.Add(accountId))
+                Log.I("MusePMO",
+                    $"background-render on id={accountId} userCurrent={viewState.AccountId?.ToString() ?? "none"} windowState={WindowState} active={IsActive}");
+            RefreshVisibleState();
             for (var i = 0; i < 80; i++)
             {
                 if (closing) return false;
                 if (sessions.Snapshot().TryGetValue(accountId, out var host)
                     && !host.IsDisposed
-                    && sessions.IsCurrent(accountId, host)
-                    && viewState.AccountId == accountId
-                    && viewState.CanShowWebView
-                    && host.Control.Visibility == Visibility.Visible)
+                    && host.Control.Visibility == Visibility.Visible
+                    && host.Control.ActualWidth > 0 && host.Control.ActualHeight > 0)
                 {
                     if (host.IsSuspended) host.ResumeIfSuspended();
                     host.TouchActivity();
@@ -253,14 +262,42 @@ public partial class MainWindow : IWorkerHosts
                 await Task.Delay(250, token);
             }
             Log.I("MusePMO",
-                $"activate-window timeout id={accountId} current={viewState.AccountId?.ToString() ?? "none"} canShow={viewState.CanShowWebView} error={viewState.Error}");
+                $"background-render timeout id={accountId} current={viewState.AccountId?.ToString() ?? "none"} windowState={WindowState}");
             return false;
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
         {
-            Log.I("MusePMO", $"activate-window failed id={accountId} type={ex.GetType().Name}");
+            Log.I("MusePMO", $"background-render failed id={accountId} type={ex.GetType().Name}");
             return false;
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
+        int x, int y, int cx, int cy, uint uFlags);
+
+    /// <summary>窗口最小化/隐藏时无激活恢复并沉底：不抢焦点、不盖用户当前窗口，
+    /// 只给后台 WebView 真实布局尺寸。窗口已可见（无论是否前台）什么都不做。</summary>
+    private void RestoreWindowWithoutActivating()
+    {
+        if (IsVisible && WindowState != WindowState.Minimized) return;
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            const int SW_SHOWNOACTIVATE = 4;
+            const uint SWP_NOMOVE = 0x0002, SWP_NOSIZE = 0x0001, SWP_NOACTIVATE = 0x0010;
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(hwnd, new IntPtr(1) /* HWND_BOTTOM */, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            Log.I("MusePMO", "window restored no-activate (background dispatch)");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            Log.I("MusePMO", $"window restore-noactivate failed type={ex.GetType().Name}");
         }
     }
 
@@ -270,12 +307,11 @@ public partial class MainWindow : IWorkerHosts
         var account = store.FindById(accountId);
         if (account is not { Logged: true }) return false;
 
-        // 先激活目标账号窗口到前台（SwitchTo 会顺带建会话），页面可见后再确保聊天页。
-        if (!await ActivateWorkerWindowAsync(accountId, token)) return false;
-
+        // v1.3.8：会话后台预载（EnsureAsync 不改当前账号），再下层后台渲染，不切用户页签。
         if (sessions.Snapshot().TryGetValue(accountId, out var existing) && !existing.IsDisposed)
         {
             if (existing.IsSuspended) existing.ResumeIfSuspended();
+            if (!await ActivateWorkerWindowAsync(accountId, token)) return false;
             return await EnsureChatPageAsync(existing, accountId, token);
         }
         if (sessions.HasPendingActivations) return false;
@@ -294,7 +330,7 @@ public partial class MainWindow : IWorkerHosts
                 return false;
             }
             if (host.IsSuspended) host.ResumeIfSuspended();
-            RefreshVisibleState();
+            if (!await ActivateWorkerWindowAsync(accountId, token)) return false;
             return await EnsureChatPageAsync(host, accountId, token);
         }
         catch (OperationCanceledException) { return false; }
@@ -389,7 +425,7 @@ public partial class MainWindow : IWorkerHosts
         CancellationToken token)
     {
         if (closing || sessions == null) return null;
-        // 注入前再次确认目标账号在前台可见（用户可能在派单间隙切走了窗口，
+        // 注入前再次确认目标账号后台渲染就绪（真实尺寸、被当前页遮住，
         // 或这是 inject-not-submitted 的重试）：不可见页面发送按钮找不到、合成 Enter 无效。
         if (!await ActivateWorkerWindowAsync(accountId, token))
             return new ComposerScript.InjectResult(false, "activate-failed", false, false, 0, 0);
@@ -441,7 +477,7 @@ public partial class MainWindow : IWorkerHosts
         }
     }
 
-    private async Task<int> ApproveWorkerCoreAsync(long accountId, int maxClicks)
+    private async Task<int> ApproveWorkerCoreAsync(long accountId, int maxClicks, string intent)
     {
         if (closing || sessions == null) return 0;
         if (!sessions.Snapshot().TryGetValue(accountId, out var host)) return 0;
@@ -450,21 +486,18 @@ public partial class MainWindow : IWorkerHosts
         {
             var pending = await host.DetectPendingRequestsAsync();
             if (pending == null || pending.Count == 0) return 0;
-            // 有待审批时把该账号切回前台再点：可见页面点击才可靠，
-            // 也让用户能看到正在自动放行什么。激活失败仍尝试后台点击兜底。
-            if (viewState.AccountId != accountId)
-                await ActivateWorkerWindowAsync(accountId, CancellationToken.None);
+            // v1.3.8：审批/选项在后台渲染层直接点，不切前台、不等用户。
+            await ActivateWorkerWindowAsync(accountId, CancellationToken.None);
             var clicked = 0;
             foreach (var request in pending)
             {
                 if (clicked >= maxClicks) break;
-                var option = request.Options.FirstOrDefault(o =>
-                    AllowOptionPattern.IsMatch(o.Text) && !DenyOptionPattern.IsMatch(o.Text));
+                var option = PickOption(request, intent);
                 if (option == null) continue;
                 if (await host.ClickPendingOptionAsync(request, option))
                 {
                     clicked++;
-                    Log.I("MusePMO", $"approval clicked id={accountId} text={option.Text}");
+                    Log.I("MusePMO", $"option auto-picked id={accountId} text={option.Text}");
                 }
             }
             return clicked;
@@ -474,5 +507,49 @@ public partial class MainWindow : IWorkerHosts
             Log.I("MusePMO", $"approve failed id={accountId} type={ex.GetType().Name}");
             return 0;
         }
+    }
+
+    private static readonly Regex NegativeOptionPattern =
+        new("(不用|不要|取消|拒绝|维持|保持现状|稍后|以后再说|no thanks|cancel|reject|keep current)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex RedlineOptionPattern =
+        new("(删除|删掉|清空|付款|支付|转账|发布|密码|delete|payment|publish)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>工人确认选项自动裁决（PMO 确认，不是用户）：
+    /// allow 语义优先；普通选项按与任务意图的文本重合度打分选最高，
+    /// 否定项（不用/维持现状）除非意图明说否则扣分；红线选项不点（引擎升级 blocked）。</summary>
+    private static PendingRequestOption? PickOption(PendingRequest request, string intent)
+    {
+        var allow = request.Options.FirstOrDefault(o =>
+            AllowOptionPattern.IsMatch(o.Text) && !DenyOptionPattern.IsMatch(o.Text));
+        if (allow != null) return allow;
+        PendingRequestOption? best = null;
+        var bestScore = int.MinValue;
+        foreach (var option in request.Options)
+        {
+            if (RedlineOptionPattern.IsMatch(option.Text)) continue;
+            var score = OverlapScore(option.Text, intent);
+            if (NegativeOptionPattern.IsMatch(option.Text)
+                && !NegativeOptionPattern.IsMatch(intent ?? "")) score -= 100;
+            if (score > bestScore) { bestScore = score; best = option; }
+        }
+        return best;
+    }
+
+    /// <summary>中文二元组 + 英文词重合打分。</summary>
+    private static int OverlapScore(string option, string? intent)
+    {
+        if (string.IsNullOrEmpty(intent)) return 0;
+        var score = 0;
+        for (var i = 0; i + 1 < option.Length; i++)
+        {
+            var gram = option.Substring(i, 2);
+            if (gram.All(char.IsWhiteSpace)) continue;
+            if (intent.Contains(gram, StringComparison.Ordinal)) score += 2;
+        }
+        foreach (var word in Regex.Split(option.ToLowerInvariant(), "[^a-z0-9]+"))
+            if (word.Length >= 3 && intent.Contains(word, StringComparison.OrdinalIgnoreCase)) score += 3;
+        return score;
     }
 }
