@@ -252,7 +252,8 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                     TaskId = taskId,
                     AccountId = target.Id,
                     StartedAtMs = NowMs(),
-                    BaselineHash = Hash(before?.AssistantText ?? ""),
+                    BaselineHash = Hash(CombinedText(before)),
+                    BaselineResultBody = ResultBodyOf(before),
                     InjectAttempts = 1,
                 });
             }
@@ -400,17 +401,48 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                     continue;
                 }
 
-                var hash = Hash(page.AssistantText ?? "");
+                // 结果回收：助手选择器在 Muse 页面可能匹配不到（AssistantText 为空），
+                // 必须同时看页面尾部文本；且结果块优先于 Busy 判定——页面上有常驻
+                // 「停止」类按钮时 Busy 会恒真，先判 Busy 会把已完成任务永远卡在 running。
+                var combined = CombinedText(page);
+                var hash = Hash(combined);
                 if (run.BaselineHash == null) run.BaselineHash = hash;
-                if (string.Equals(hash, run.BaselineHash, StringComparison.Ordinal)) continue;
-
-                if (page.Busy)
+                var changed = !string.Equals(hash, run.BaselineHash, StringComparison.Ordinal);
+                if (!string.Equals(hash, run.LastHash, StringComparison.Ordinal))
                 {
-                    run.SawBusy = true;
+                    run.LastHash = hash;
+                    run.LastChangeMs = now;
+                }
+                var parsed = ParsePageResult(page);
+                var isNewResult = parsed.Outcome != DirectiveOutcome.None
+                    && !string.Equals(parsed.Body, run.BaselineResultBody, StringComparison.Ordinal);
+                if (now - run.LastPollLogMs >= 15000)
+                {
+                    run.LastPollLogMs = now;
+                    LogLine($"poll task={run.TaskId} account={run.AccountId} busy={page.Busy} " +
+                            $"changed={changed} assistantLen={(page.AssistantText ?? "").Length} " +
+                            $"tailLen={(page.Tail ?? "").Length} source={page.AssistantSource} " +
+                            $"composer={page.ComposerFound} outcome={parsed.Outcome} newResult={isNewResult}");
+                }
+                if (!isNewResult)
+                {
+                    if (!changed) continue;
+                    if (page.Busy)
+                    {
+                        run.SawBusy = true;
+                        continue;
+                    }
+                    // 无结构化结果块：文本变化后稳定 8 秒且不忙，按纯文本收尾（防回收卡死）。
+                    if (now - run.LastChangeMs >= 8000 && (run.SawBusy || now - run.StartedAtMs > 60000))
+                    {
+                        Ledger.MarkDone(run.TaskId,
+                            Clip(string.IsNullOrWhiteSpace(page.AssistantText) ? page.Tail : page.AssistantText, 6000), now);
+                        Stats.RecordCompleted();
+                        OnAccountSuccess(run.AccountId);
+                        RemoveRun(run);
+                    }
                     continue;
                 }
-
-                var parsed = OrchestrationDirective.Parse(page.AssistantText);
                 switch (parsed.Outcome)
                 {
                     case DirectiveOutcome.Result when parsed.Ok:
@@ -574,6 +606,19 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
         return long.TryParse(text, out var id) && id > 0 ? id : null;
     }
 
+    private static string CombinedText(ComposerScript.ComposerSnapshot? page)
+        => page == null ? "" : (page.AssistantText ?? "") + "\n" + (page.Tail ?? "");
+
+    private static DirectiveParseResult ParsePageResult(ComposerScript.ComposerSnapshot page)
+    {
+        var fromAssistant = OrchestrationDirective.Parse(page.AssistantText);
+        if (fromAssistant.Outcome != DirectiveOutcome.None) return fromAssistant;
+        return OrchestrationDirective.Parse(page.Tail);
+    }
+
+    private static string ResultBodyOf(ComposerScript.ComposerSnapshot? page)
+        => page == null ? "" : ParsePageResult(page).Body ?? "";
+
     private static string Hash(string text)
     {
         var bytes = Encoding.UTF8.GetBytes(text ?? "");
@@ -602,6 +647,10 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
         public required long AccountId { get; init; }
         public long StartedAtMs { get; init; }
         public string? BaselineHash { get; set; }
+        public string BaselineResultBody { get; set; } = "";
+        public string? LastHash { get; set; }
+        public long LastChangeMs { get; set; }
+        public long LastPollLogMs { get; set; }
         public bool SawBusy { get; set; }
         public int Misses { get; set; }
         public int InjectAttempts { get; set; }
