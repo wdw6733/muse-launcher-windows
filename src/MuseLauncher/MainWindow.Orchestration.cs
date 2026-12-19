@@ -256,20 +256,30 @@ public partial class MainWindow : IWorkerHosts
     /// 不靠用户手动打开窗口（composer-not-found 的根源）。最长等约 20 秒。</summary>
     private async Task<bool> EnsureChatPageAsync(AccountWebHost host, long accountId, CancellationToken token)
     {
-        var navigated = false;
-        for (var i = 0; i < 40; i++)
+        // 优先在现有会话页注入：url 为空多为页面还在加载，先等它加载完，
+        // 不要一上来就导航主页把已有会话冲掉（v1.3.4 任务丢失根源之一）。
+        // 导航最多两次（第二次间隔 10 秒重试），总等待约 35 秒；
+        // 仍找不到输入框返回 false，引擎侧立即 MarkFailed 终态回传，不晾 running。
+        var navigations = 0;
+        var lastNavigateAt = -100;
+        string? lastProbe = null;
+        for (var i = 0; i < 70; i++)
         {
             if (closing || host.IsDisposed || host.Control.CoreWebView2 == null) return false;
             if (host.IsSuspended) host.ResumeIfSuspended();
-            var onMuse = MuseUrlHelper.IsMusePage(host.CurrentUrl);
+            var url = host.CurrentUrl ?? "";
+            var onMuse = MuseUrlHelper.IsMusePage(url);
             if (onMuse)
             {
                 try
                 {
                     var raw = await host.Core.ExecuteScriptAsync(ComposerScript.BuildSnapshotScript())
                         .WaitAsync(TimeSpan.FromSeconds(10), token);
-                    if (ComposerScript.TryParseSnapshot(raw, out var snap) && snap.ComposerFound)
-                        return true;
+                    if (ComposerScript.TryParseSnapshot(raw, out var snap))
+                    {
+                        if (snap.ComposerFound) return true;
+                        lastProbe = $"title={snap.Title} busy={snap.Busy}";
+                    }
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
@@ -277,11 +287,17 @@ public partial class MainWindow : IWorkerHosts
                     Log.I("MusePMO", $"chatpage probe failed id={accountId} type={ex.GetType().Name}");
                 }
             }
-            // 不在 Muse 页立即导航；在 Muse 页但无输入框（设置/库等子页）等 3 秒仍无也导航主页。
-            if (!navigated && (!onMuse || i >= 6))
+            // 导航条件：url 非空且不在 Muse 页（等 2 秒确认不是加载中途）；
+            // 或在 Muse 页但 5 秒无输入框（设置/库等子页）；url 为空先等 8 秒加载。
+            var shouldNavigate =
+                (url.Length > 0 && !onMuse && i >= 4) ||
+                (onMuse && i >= 10) ||
+                (url.Length == 0 && i >= 16);
+            if (shouldNavigate && navigations < 2 && i - lastNavigateAt >= 20)
             {
-                navigated = true;
-                Log.I("MusePMO", $"chatpage navigate-home id={accountId} url={host.CurrentUrl}");
+                navigations++;
+                lastNavigateAt = i;
+                Log.I("MusePMO", $"chatpage navigate-home id={accountId} try={navigations} url={url}");
                 try { host.Navigate(AccountWebHost.StartUrl); }
                 catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
                 {
@@ -291,7 +307,7 @@ public partial class MainWindow : IWorkerHosts
             }
             await Task.Delay(500, token);
         }
-        Log.I("MusePMO", $"chatpage timeout id={accountId} url={host.CurrentUrl}");
+        Log.I("MusePMO", $"chatpage timeout id={accountId} url={host.CurrentUrl} probe={lastProbe}");
         return false;
     }
 
