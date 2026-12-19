@@ -376,6 +376,16 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                     {
                     run.LastApprovalAtMs = now;
                     var detail = approvalInfo?.Detail ?? ("page=" + Clip(page.Title, 120));
+                    // 红线问题（删数据/付款/发布/明文密码）不自动点，直接升级等用户裁决。
+                    if (approvalInfo != null && RedlineQuestionPattern.IsMatch(approvalInfo.Question))
+                    {
+                        Ledger.MarkBlocked(run.TaskId, "approval-redline:" + Clip(approvalInfo.Question, 120), now,
+                            JsonSerializer.Serialize(approvalInfo.ToDto(), ApprovalJson));
+                        Stats.RecordApprovalEscalated();
+                        OnAccountSuccess(run.AccountId);
+                        RemoveRun(run);
+                        continue;
+                    }
                     var verdict = Policy.Evaluate(new ApprovalRequest("approval.click",
                         Account: "acct-" + run.AccountId,
                         Capability: "chat.send",
@@ -397,7 +407,7 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                                 RemoveRun(run);
                                 break;
                             }
-                            var clicked = await hosts.ApprovePendingAsync(run.AccountId, approvalMaxClicks, token);
+                            var clicked = await hosts.ApprovePendingAsync(run.AccountId, approvalMaxClicks, record.Envelope.Intent, token);
                             run.ApprovalClicks += Math.Max(clicked, 1);
                             Stats.RecordApprovalClicks(clicked);
                             if (clicked > 0) Stats.RecordApprovalAuto();
@@ -533,10 +543,16 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
         lock (runsGate) return runs.Select(r => r.AccountId).ToHashSet();
     }
 
+    private static readonly System.Text.RegularExpressions.Regex RedlineQuestionPattern = new(
+        "(删除|删掉|清空数据|付款|支付|转账|对外发布|发布到|明文密码|delete|payment|publish)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     private void RemoveRun(ActiveRun run)
     {
         lock (runsGate) runs.Remove(run);
         RaiseStateChanged();
+        // 任务终态释放后台渲染层，不长期占着下层 WebView（v1.3.8 不抢屏）。
+        _ = hosts.ReleaseBackgroundAsync(run.AccountId);
     }
 
     private long lastWaitLogMs;
