@@ -26,7 +26,9 @@ public static class ComposerScript
   function text(el) {
     if (!el) return '';
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return (el.value || '');
-    return el.innerText || el.textContent || '';
+    // 页面后台未渲染时 innerText 为空，只看它会误判「没写进去/已清空」。
+    var a = el.innerText || '', b = el.textContent || '';
+    return a.length >= b.length ? a : b;
   }
   function isVisible(el) {
     if (!el || !el.getClientRects) return false;
@@ -109,10 +111,10 @@ public static class ComposerScript
   function approvalVisible() {
     var scopes = document.querySelectorAll('[role="dialog"],[role="alertdialog"],[class*="approval"],[class*="permission"],[class*="confirm"]');
     for (var s = 0; s < scopes.length; s++) {
-      if (!isVisible(scopes[s])) continue;
+      if (!styleShown(scopes[s])) continue;
       var btns = scopes[s].querySelectorAll('button,[role="button"]');
       for (var i = 0; i < btns.length; i++) {
-        if (!isVisible(btns[i])) continue;
+        if (!styleShown(btns[i])) continue;
         var label = labelOf(btns[i]);
         if (RE_ALLOW.test(label) && !RE_DENY.test(label)) return true;
       }
@@ -126,7 +128,7 @@ public static class ComposerScript
       var nodes = document.querySelectorAll(ASSISTANT_SELECTORS[s]);
       for (var i = nodes.length - 1; i >= 0; i--) {
         var el = nodes[i];
-        if (!isVisible(el)) continue;
+        if (!styleShown(el)) continue;
         try { if (el.closest && el.closest('[contenteditable="true"]')) continue; } catch (e) {}
         var t = (el.innerText || el.textContent || '').trim();
         if (t.length < 2) continue;
@@ -139,6 +141,7 @@ public static class ComposerScript
     var main = document.querySelector('main') || document.body;
     if (!main) return '';
     var t = (main.innerText || '').trim();
+    if (t.length < 20) t = (main.textContent || '').trim();
     return t.length > __MAX_TAIL__ ? t.slice(-__MAX_TAIL__) : t;
   }
   return {
@@ -383,7 +386,7 @@ public static class ComposerScript
   var RE_STOP = /(停止|中断|stop|cancel\s*generation|abort)/i;
   for (var i = 0; i < btns.length; i++) {
     var b = btns[i];
-    if (!core.isVisible(b)) continue;
+    if (!core.styleShown(b)) continue;
     var label = [b.getAttribute('aria-label'), b.getAttribute('title'),
       b.getAttribute('data-testid'), (b.textContent || '').trim()].filter(function (v) { return !!v; }).join(' ');
     if (RE_STOP.test(label)) { try { b.click(); return 'stopped'; } catch (e) { return 'failed'; } }
