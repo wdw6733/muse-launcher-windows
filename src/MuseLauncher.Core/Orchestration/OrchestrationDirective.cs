@@ -58,7 +58,9 @@ public static class OrchestrationDirective
         sb.Append("执行约定：\n");
         sb.Append("1. 只处理上面这一个任务，不要追问“你想让我做什么”，直接开始。\n");
         sb.Append("2. 需要外部信息时用你已有的能力取，取不到就在结果里写明缺什么，不要编造。\n");
-        sb.Append("3. 完成或需要人工介入时，用下面两种块之一整段输出，块内只放 JSON，不要加代码围栏：\n");
+        sb.Append("3. 不要弹选项卡、不要反问确认：日常选择按上面任务意图直接选最符合的一项执行，"
+            + "并在结果里说明选了什么；只有删数据、付款、对外发布、明文密码这类红线才停下来受阻。\n");
+        sb.Append("4. 完成或需要人工介入时，用下面两种块之一整段输出，块内只放 JSON，不要加代码围栏：\n");
         sb.Append("   成功：").Append(ResultOpen)
             .Append("{\"ok\":true,\"summary\":\"一句话结论\",\"artifacts\":[\"产出物或落地位置\"],\"notes\":\"可选\"}")
             .Append(ResultClose).Append('\n');
