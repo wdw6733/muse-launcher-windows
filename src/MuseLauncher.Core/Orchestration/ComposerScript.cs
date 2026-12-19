@@ -48,19 +48,30 @@ public static class ComposerScript
       .filter(function (v) { return !!v; }).join(' ');
   }
   function composerCandidates() {
-    var out = [];
-    var nodes = document.querySelectorAll('textarea,[contenteditable="true"],[role="textbox"],[contenteditable=""]');
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      if (!isVisible(el)) continue;
-      var r = el.getBoundingClientRect();
-      if (r.width < 140 || r.height < 16) continue;
-      if (RE_SEARCH_HINT.test(hintOf(el))) continue;
-      if (el.getAttribute('readonly') === 'true' || el.getAttribute('aria-readonly') === 'true') continue;
-      if (el.disabled) continue;
-      out.push(el);
+    var nodes = document.querySelectorAll(
+      'textarea,[contenteditable],[role="textbox"],div[aria-label*="message" i],div[aria-label*="消息"]');
+    // 第一遍：可见且尺寸正常（窗口在前台时的常规路径）。
+    // 第二遍兜底：账号窗口未被选中/页面在后台时 WebView2 不渲染，
+    // getBoundingClientRect 全为 0、isVisible 恒假，输入框明明在 DOM 里却找不到
+    // （v1.3.4 自动切页超时根源）。此时忽略可见性与尺寸，只排除搜索框/只读/禁用。
+    for (var pass = 0; pass < 2; pass++) {
+      var out = [];
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.getAttribute('contenteditable') === 'false') continue;
+        if (RE_SEARCH_HINT.test(hintOf(el))) continue;
+        if (el.getAttribute('readonly') === 'true' || el.getAttribute('aria-readonly') === 'true') continue;
+        if (el.disabled) continue;
+        if (pass === 0) {
+          if (!isVisible(el)) continue;
+          var r = el.getBoundingClientRect();
+          if (r.width < 100 || r.height < 14) continue;
+        }
+        out.push(el);
+      }
+      if (out.length) return out;
     }
-    return out;
+    return [];
   }
   function findComposer() {
     var list = composerCandidates();
