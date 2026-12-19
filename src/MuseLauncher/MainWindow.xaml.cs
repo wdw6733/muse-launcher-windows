@@ -1236,9 +1236,13 @@ public partial class MainWindow : Window
         var current = sessions.Current;
         foreach (var entry in sessions.Snapshot())
         {
-            var show = !credentialTransferBusy && viewState.CanShowWebView && viewState.AccountId == entry.Key
+            var isCurrent = viewState.CanShowWebView && viewState.AccountId == entry.Key
                 && ReferenceEquals(current, entry.Value) && sessions.IsCurrent(entry.Key, entry.Value);
-            entry.Value.SetVisible(show);
+            // v1.3.8 不抢屏：编排任务账号在当前账号下层后台渲染（真实尺寸、被遮住），
+            // 用户看到的页签不变，注入/审批/回收在下层页面照常工作。
+            var background = backgroundRenderAccounts.Contains(entry.Key);
+            entry.Value.SetVisible(!credentialTransferBusy && (isCurrent || background));
+            Panel.SetZIndex(entry.Value.Control, isCurrent ? 10 : 0);
         }
         Splash.Visibility = viewState.SplashVisible ? Visibility.Visible : Visibility.Collapsed;
         ErrorOverlay.Visibility = viewState.Error != null ? Visibility.Visible : Visibility.Collapsed;
