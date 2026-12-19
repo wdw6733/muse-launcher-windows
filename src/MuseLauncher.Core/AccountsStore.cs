@@ -415,6 +415,26 @@ public sealed class AccountsStore
     private static string HashLoginPassword(string password)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("MuseLauncherLogin|" + password)));
 
+    /// <summary>PMO 编排服务（本机 loopback RPC）。默认关闭，令牌/密钥在 Orchestration 目录下生成。</summary>
+    public bool IsOrchestrationEnabled() { lock (gate) return prefs.GetBoolean("orchestrationEnabled", false); }
+    public void SetOrchestrationEnabled(bool value) { lock (gate) prefs.PutBoolean("orchestrationEnabled", value); }
+
+    public const int DefaultOrchestrationPort = 47615;
+
+    public int GetOrchestrationPort()
+    {
+        lock (gate)
+        {
+            var stored = prefs.GetLong("orchestrationPort", DefaultOrchestrationPort);
+            return (int)Math.Clamp(stored, 1024, 65535);
+        }
+    }
+
+    public void SetOrchestrationPort(int port)
+    {
+        lock (gate) prefs.PutLong("orchestrationPort", Math.Clamp(port, 1024, 65535));
+    }
+
     public bool IsTaskBoardEnabled() { lock (gate) return prefs.GetBoolean("taskBoardEnabled", false); }
     public void SetTaskBoardEnabled(bool value) { lock (gate) prefs.PutBoolean("taskBoardEnabled", value); }
 

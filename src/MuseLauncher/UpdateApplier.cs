@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using MuseLauncher.Core;
 
 namespace MuseLauncher;
 
@@ -17,7 +18,15 @@ public static class UpdateApplier
     /// <summary>更新暂存目录（%TEMP%\MuseLauncherUpdate），下载与解压都在这里进行。</summary>
     public static string StagingDirectory => Path.Combine(Path.GetTempPath(), "MuseLauncherUpdate");
 
-    public sealed record PreparedUpdate(string ScriptPath, string SourceDir, string TargetDir, string ExeName);
+    /// <summary>DeletedFiles 来自增量包清单，覆盖完成后按相对路径清理安装目录里的旧文件。</summary>
+    public sealed record PreparedUpdate(
+        string ScriptPath,
+        string SourceDir,
+        string TargetDir,
+        string ExeName,
+        IReadOnlyList<string> DeletedFiles,
+        bool IsPatch,
+        string ManifestVersion);
 
     /// <summary>
     /// 准备更新：解压 zip（或接纳单 exe）到暂存区、定位新版 exe、生成 PowerShell 更新脚本。
@@ -35,18 +44,22 @@ public static class UpdateApplier
         if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true);
         Directory.CreateDirectory(workDir);
 
+        var deleted = new List<string>();
+        var manifestVersion = "";
+        var isPatch = false;
         string sourceDir;
+
         if (assetPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
             sourceDir = Path.Combine(workDir, "payload");
             ZipFile.ExtractToDirectory(assetPath, sourceDir);
-            // 发布包通常是扁平目录；若 exe 在子目录里，以该子目录为覆盖源。
-            if (!File.Exists(Path.Combine(sourceDir, exeName)))
-            {
-                var nested = Directory.EnumerateFiles(sourceDir, exeName, SearchOption.AllDirectories).FirstOrDefault();
-                if (nested == null) throw new InvalidOperationException("更新包中未找到 " + exeName);
-                sourceDir = Path.GetDirectoryName(nested)!;
-            }
+
+            // 清单校验、exe 定位统一交给 Core（与单测同一份逻辑）。
+            var layout = ReleasePackageInspector.Inspect(sourceDir, exeName, tag);
+            sourceDir = layout.SourceDirectory;
+            deleted.AddRange(layout.DeletedFiles);
+            manifestVersion = layout.ManifestVersion;
+            isPatch = layout.IsPatch;
         }
         else if (assetPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
@@ -62,7 +75,7 @@ public static class UpdateApplier
 
         var scriptPath = Path.Combine(workDir, "apply-update.ps1");
         File.WriteAllText(scriptPath, BuildScript(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-        return new PreparedUpdate(scriptPath, sourceDir, installDir, exeName);
+        return new PreparedUpdate(scriptPath, sourceDir, installDir, exeName, deleted, isPatch, manifestVersion);
     }
 
     /// <summary>拉起更新脚本（隐藏窗口）；调用方应随即退出主进程，脚本会等进程结束后开始覆盖。</summary>
@@ -87,6 +100,8 @@ public static class UpdateApplier
         psi.ArgumentList.Add(prepared.TargetDir);
         psi.ArgumentList.Add("-ExeName");
         psi.ArgumentList.Add(prepared.ExeName);
+        psi.ArgumentList.Add("-DeletedList");
+        psi.ArgumentList.Add(prepared.DeletedFiles.Count == 0 ? "" : string.Join(";", prepared.DeletedFiles));
         Process.Start(psi);
     }
 
@@ -100,7 +115,8 @@ public static class UpdateApplier
             [int]$WaitingPid,
             [string]$SourceDir,
             [string]$TargetDir,
-            [string]$ExeName
+            [string]$ExeName,
+            [string]$DeletedList
         )
         $ErrorActionPreference = 'Stop'
         for ($i = 0; $i -lt 60; $i++) {
@@ -130,6 +146,17 @@ public static class UpdateApplier
             if (Test-Path $backupExe) { try { Copy-Item $backupExe $targetExe -Force } catch { } }
             Start-Process $targetExe -WorkingDirectory $TargetDir
             exit 1
+        }
+        if ($DeletedList) {
+            foreach ($rel in $DeletedList.Split(';')) {
+                if ([string]::IsNullOrWhiteSpace($rel)) { continue }
+                if ($rel.Contains('..')) { continue }
+                if ($rel.Contains(':')) { continue }
+                $stale = Join-Path $TargetDir $rel
+                if (Test-Path -LiteralPath $stale -PathType Leaf) {
+                    try { Remove-Item -LiteralPath $stale -Force } catch { }
+                }
+            }
         }
         Start-Process $targetExe -WorkingDirectory $TargetDir
         """;

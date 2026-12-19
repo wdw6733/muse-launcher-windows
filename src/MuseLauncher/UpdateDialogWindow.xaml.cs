@@ -33,6 +33,7 @@ public partial class UpdateDialogWindow : Window
 
         TitleLabel.Text = string.IsNullOrWhiteSpace(release.Title) ? Strings.F(nameof(Strings.UpdateTitleTagFmt), release.TagName) : release.Title;
         var sizeSuffix = release.AssetSizeBytes > 0 ? $" · {release.AssetSizeBytes / (1024.0 * 1024.0):F1} MB" : "";
+        if (release.IsPatchAsset) sizeSuffix += " · " + Strings.UpdatePatchBadge;
         VersionLabel.Text = Strings.F(nameof(Strings.UpdateVersionLineFmt), AppUpdateHelper.NormalizeVersion(currentVersion), release.VersionName, sizeSuffix);
         NotesText.Text = string.IsNullOrWhiteSpace(release.Notes) ? Strings.UpdateDefaultNotes : release.Notes;
         if (string.IsNullOrWhiteSpace(release.AssetUrl))
@@ -93,11 +94,22 @@ public partial class UpdateDialogWindow : Window
 
         try
         {
-            var path = await UpdateService.DownloadAssetAsync(release, downloadDir, accountProxy, progress, downloadCts.Token);
-            // 一键更新：解压到暂存区 → 生成更新脚本 → 拉起脚本后本进程退出，脚本等退出后覆盖安装目录并重启新版。
-            DownloadProgress.IsIndeterminate = true;
-            StatusText.Text = Strings.UpdateExtracting;
-            var prepared = await Task.Run(() => UpdateApplier.Prepare(path, release.TagName));
+            var target = release;
+            UpdateApplier.PreparedUpdate prepared;
+            try
+            {
+                prepared = await DownloadAndPrepareAsync(target, progress);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && release.HasFallback)
+            {
+                // 增量包不适用（base 版本变了 / 清单无效 / 下载损坏）时，自动改用同 Release 的全量包。
+                Log.I("Update", "patch path failed, falling back to full: " + ex.GetType().Name);
+                StatusText.Text = Strings.UpdatePatchFallback;
+                DownloadProgress.IsIndeterminate = true;
+                DownloadProgress.Value = 0;
+                target = release.AsFallback();
+                prepared = await DownloadAndPrepareAsync(target, progress);
+            }
             if (downloadCts.IsCancellationRequested)
             {
                 StatusText.Text = Strings.UpdateCancelled;
@@ -127,6 +139,17 @@ public partial class UpdateDialogWindow : Window
             downloadCts?.Dispose();
             downloadCts = null;
         }
+    }
+
+    /// <summary>下载 → 解压准备；增量包会在这里校验清单里的目标版本。</summary>
+    private async Task<UpdateApplier.PreparedUpdate> DownloadAndPrepareAsync(
+        AppUpdateHelper.ReleaseInfo asset,
+        IProgress<(long Downloaded, long Total)> progress)
+    {
+        var path = await UpdateService.DownloadAssetAsync(asset, downloadDir, accountProxy, progress, downloadCts!.Token);
+        DownloadProgress.IsIndeterminate = true;
+        StatusText.Text = Strings.UpdateExtracting;
+        return await Task.Run(() => UpdateApplier.Prepare(path, asset.TagName), downloadCts.Token);
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e)

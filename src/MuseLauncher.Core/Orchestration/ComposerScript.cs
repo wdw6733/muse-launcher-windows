@@ -1,0 +1,408 @@
+using System.Text.Json;
+
+namespace MuseLauncher.Core.Orchestration;
+
+/// <summary>
+/// Muse 页面「输入框」桥：找聊天输入区、写入任务文本、提交、快照当前状态。
+/// 设计要点：
+/// - 注入点在本应用自己的 WebView2 里，所以对页面而言这就是「本会话用户输入」，
+///   跨账号派单不需要任何服务端权限
+/// - 写入用 execCommand/原生 setter + InputEvent，兼容 React 受控组件
+/// - 提交优先点发送按钮，找不到再派发 Enter 键序列
+/// - 快照返回最近一条助手消息全文，供上层解析 [PMO-RESULT]
+/// 占位符：__TEXT_JSON__ 注入前替换为 JSON 字符串字面量（含引号）。
+/// </summary>
+public static class ComposerScript
+{
+    public const string ScriptVersion = "1.0-pmo";
+    public const int MaxAssistantChars = 12000;
+    public const int MaxTailChars = 8000;
+
+    private const string SharedCore = """
+(function () {
+  'use strict';
+  var VERSION = '1.0-pmo';
+  function norm(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+  function text(el) {
+    if (!el) return '';
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return (el.value || '');
+    return el.innerText || el.textContent || '';
+  }
+  function isVisible(el) {
+    if (!el || !el.getClientRects) return false;
+    var r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return false;
+    var cs = null;
+    try { cs = window.getComputedStyle(el); } catch (e) { cs = null; }
+    if (!cs) return true;
+    return cs.display !== 'none' && cs.visibility !== 'hidden' &&
+      cs.opacity !== '0' && cs.pointerEvents !== 'none';
+  }
+  var RE_SEARCH_HINT = /(search|搜索|查找|filter|筛选)/i;
+  function hintOf(el) {
+    return [el.getAttribute && el.getAttribute('placeholder'),
+      el.getAttribute && el.getAttribute('aria-label'),
+      el.getAttribute && el.getAttribute('data-placeholder'),
+      el.getAttribute && el.getAttribute('type'),
+      el.name, el.id, (typeof el.className === 'string' ? el.className : '')]
+      .filter(function (v) { return !!v; }).join(' ');
+  }
+  function composerCandidates() {
+    var out = [];
+    var nodes = document.querySelectorAll('textarea,[contenteditable="true"],[role="textbox"],[contenteditable=""]');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!isVisible(el)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width < 140 || r.height < 16) continue;
+      if (RE_SEARCH_HINT.test(hintOf(el))) continue;
+      if (el.getAttribute('readonly') === 'true' || el.getAttribute('aria-readonly') === 'true') continue;
+      if (el.disabled) continue;
+      out.push(el);
+    }
+    return out;
+  }
+  function findComposer() {
+    var list = composerCandidates();
+    if (!list.length) return null;
+    list.sort(function (a, b) { return a.getBoundingClientRect().top - b.getBoundingClientRect().top; });
+    return list[list.length - 1];
+  }
+  function labelOf(el) {
+    return [el.getAttribute && el.getAttribute('aria-label'),
+      el.getAttribute && el.getAttribute('title'),
+      el.getAttribute && el.getAttribute('data-testid'),
+      norm(el.textContent)].filter(function (v) { return !!v; }).join(' ');
+  }
+  var RE_STOP = /(停止|中断|stop|cancel\s*generation|abort)/i;
+  function hasStopButton() {
+    var btns = document.querySelectorAll('button,[role="button"],[data-testid*="stop"]');
+    for (var i = 0; i < btns.length; i++) {
+      if (!isVisible(btns[i])) continue;
+      if (RE_STOP.test(labelOf(btns[i]))) return true;
+    }
+    return false;
+  }
+  var RE_ALLOW = /(允许|批准|同意|授权|allow|approve|permit|grant)/i;
+  var RE_DENY = /(拒绝|不允许|取消|reject|deny|cancel|never\s+allow|don'?t\s+allow)/i;
+  function approvalVisible() {
+    var scopes = document.querySelectorAll('[role="dialog"],[role="alertdialog"],[class*="approval"],[class*="permission"],[class*="confirm"]');
+    for (var s = 0; s < scopes.length; s++) {
+      if (!isVisible(scopes[s])) continue;
+      var btns = scopes[s].querySelectorAll('button,[role="button"]');
+      for (var i = 0; i < btns.length; i++) {
+        if (!isVisible(btns[i])) continue;
+        var label = labelOf(btns[i]);
+        if (RE_ALLOW.test(label) && !RE_DENY.test(label)) return true;
+      }
+    }
+    return false;
+  }
+  var ASSISTANT_SELECTORS = ['[data-message-author-role="assistant"]', '[data-author="assistant"]',
+    '[data-testid*="assistant"]', '[class*="assistant"]'];
+  function lastAssistant() {
+    for (var s = 0; s < ASSISTANT_SELECTORS.length; s++) {
+      var nodes = document.querySelectorAll(ASSISTANT_SELECTORS[s]);
+      for (var i = nodes.length - 1; i >= 0; i--) {
+        var el = nodes[i];
+        if (!isVisible(el)) continue;
+        try { if (el.closest && el.closest('[contenteditable="true"]')) continue; } catch (e) {}
+        var t = (el.innerText || el.textContent || '').trim();
+        if (t.length < 2) continue;
+        return { text: t, source: ASSISTANT_SELECTORS[s] };
+      }
+    }
+    return { text: '', source: '' };
+  }
+  function tailText() {
+    var main = document.querySelector('main') || document.body;
+    if (!main) return '';
+    var t = (main.innerText || '').trim();
+    return t.length > __MAX_TAIL__ ? t.slice(-__MAX_TAIL__) : t;
+  }
+  return {
+    version: VERSION,
+    findComposer: findComposer,
+    text: text,
+    isVisible: isVisible,
+    hasStopButton: hasStopButton,
+    approvalVisible: approvalVisible,
+    lastAssistant: lastAssistant,
+    tailText: tailText
+  };
+})();
+""";
+
+    private const string SnapshotTemplate = """
+(function () {
+  'use strict';
+  var core = __CORE__;
+  var composer = core.findComposer();
+  var assistant = core.lastAssistant();
+  var maxA = __MAX_ASSISTANT__;
+  var text = assistant.text || '';
+  if (text.length > maxA) text = text.slice(-maxA);
+  var payload = {
+    ok: true,
+    version: core.version,
+    url: (window.location ? window.location.href : ''),
+    title: (document.title || ''),
+    ready: (document.readyState || ''),
+    busy: core.hasStopButton(),
+    approval: core.approvalVisible(),
+    composerFound: !!composer,
+    composerEmpty: composer ? core.text(composer).trim().length === 0 : true,
+    composerChars: composer ? core.text(composer).length : 0,
+    assistantSource: assistant.source || '',
+    assistantText: text,
+    tail: core.tailText()
+  };
+  return JSON.stringify(payload);
+})();
+""";
+
+    private const string InjectTemplate = """
+(function () {
+  return (async function () {
+    'use strict';
+    var core = __CORE__;
+    var taskText = __TEXT_JSON__;
+    function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    function fire(el, type, init) {
+      try { el.dispatchEvent(new Event(type, init || { bubbles: true })); } catch (e) {}
+    }
+    function clearComposer(el) {
+      el.focus();
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, ''); else el.value = '';
+        fire(el, 'input');
+        fire(el, 'change');
+        return;
+      }
+      var sel = window.getSelection();
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      try { document.execCommand('delete', false, null); } catch (e) {}
+      try { document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); } catch (e) {}
+      if ((el.innerText || '').trim().length) { el.textContent = ''; fire(el, 'input'); }
+    }
+    function writeText(el, value) {
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, value); else el.value = value;
+        fire(el, 'input');
+        fire(el, 'change');
+        return;
+      }
+      el.focus();
+      var sel = window.getSelection();
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var inserted = false;
+      try { inserted = document.execCommand('insertText', false, value); } catch (e) { inserted = false; }
+      if (!inserted || (el.innerText || '').trim().length === 0) {
+        el.textContent = value;
+        try {
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: value, inputType: 'insertText' }));
+        } catch (e) { fire(el, 'input'); }
+        fire(el, 'change');
+      }
+    }
+    var RE_SEND = /(发送|提交|发出|send|submit)/i;
+    function findSendButton() {
+      var composer = core.findComposer();
+      if (!composer) return null;
+      var scope = composer;
+      for (var d = 0; d < 6 && scope && scope.parentElement; d++) {
+        scope = scope.parentElement;
+        var btns = scope.querySelectorAll('button,[role="button"],input[type="submit"]');
+        for (var i = 0; i < btns.length; i++) {
+          var b = btns[i];
+          if (!core.isVisible(b)) continue;
+          var label = [b.getAttribute('aria-label'), b.getAttribute('title'),
+            b.getAttribute('data-testid'), (b.textContent || '').trim()].filter(function (v) { return !!v; }).join(' ');
+          if (RE_SEND.test(label) && !/disabled/i.test(b.getAttribute('aria-disabled') || '')) return b;
+        }
+      }
+      return null;
+    }
+    function pressEnter(el) {
+      var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      try { el.dispatchEvent(new KeyboardEvent('keydown', opts)); } catch (e) {}
+      try { el.dispatchEvent(new KeyboardEvent('keypress', opts)); } catch (e) {}
+      try { el.dispatchEvent(new KeyboardEvent('keyup', opts)); } catch (e) {}
+    }
+    var composer = core.findComposer();
+    if (!composer) return JSON.stringify({ ok: false, reason: 'composer-not-found' });
+    composer.scrollIntoView({ block: 'nearest' });
+    clearComposer(composer);
+    await sleep(80);
+    writeText(composer, taskText);
+    await sleep(150);
+    var written = core.text(composer).length;
+    if (written < 8) return JSON.stringify({ ok: false, reason: 'write-failed', written: written });
+    var viaButton = false;
+    var btn = findSendButton();
+    if (btn) { try { btn.click(); viaButton = true; } catch (e) { viaButton = false; } }
+    if (!viaButton) pressEnter(composer);
+    await sleep(900);
+    var left = core.text(composer).trim().length;
+    var busy = core.hasStopButton();
+    return JSON.stringify({
+      ok: true,
+      reason: '',
+      written: written,
+      viaButton: viaButton,
+      composerLeft: left,
+      busy: busy,
+      submitted: left === 0 || busy
+    });
+  })();
+})();
+""";
+
+    private const string StopTemplate = """
+(function () {
+  'use strict';
+  var core = __CORE__;
+  var btns = document.querySelectorAll('button,[role="button"],[data-testid*="stop"]');
+  var RE_STOP = /(停止|中断|stop|cancel\s*generation|abort)/i;
+  for (var i = 0; i < btns.length; i++) {
+    var b = btns[i];
+    if (!core.isVisible(b)) continue;
+    var label = [b.getAttribute('aria-label'), b.getAttribute('title'),
+      b.getAttribute('data-testid'), (b.textContent || '').trim()].filter(function (v) { return !!v; }).join(' ');
+    if (RE_STOP.test(label)) { try { b.click(); return 'stopped'; } catch (e) { return 'failed'; } }
+  }
+  return 'not-busy';
+})();
+""";
+
+    private static readonly JsonSerializerOptions JavaScriptFriendly = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    public static string BuildSnapshotScript()
+    {
+        var core = SharedCore
+            .Replace("__MAX_TAIL__", MaxTailChars.ToString());
+        return SnapshotTemplate
+            .Replace("__CORE__", core)
+            .Replace("__MAX_ASSISTANT__", MaxAssistantChars.ToString());
+    }
+
+    public static string BuildInjectScript(string taskText)
+    {
+        var core = SharedCore.Replace("__MAX_TAIL__", MaxTailChars.ToString());
+        return InjectTemplate
+            .Replace("__CORE__", core)
+            .Replace("__TEXT_JSON__", JsonSerializer.Serialize(taskText ?? "", JavaScriptFriendly));
+    }
+
+    public static string BuildStopScript()
+    {
+        var core = SharedCore.Replace("__MAX_TAIL__", MaxTailChars.ToString());
+        return StopTemplate.Replace("__CORE__", core);
+    }
+
+    /// <summary>页面快照。</summary>
+    public sealed record ComposerSnapshot(
+        bool Ok,
+        string Url,
+        string Title,
+        bool Busy,
+        bool ApprovalVisible,
+        bool ComposerFound,
+        bool ComposerEmpty,
+        int ComposerChars,
+        string AssistantSource,
+        string AssistantText,
+        string Tail);
+
+    public static bool TryParseSnapshot(string? rawScriptResult, out ComposerSnapshot snapshot)
+    {
+        snapshot = new ComposerSnapshot(false, "", "", false, false, false, true, 0, "", "", "");
+        var json = UnwrapScriptString(rawScriptResult);
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            snapshot = new ComposerSnapshot(
+                Ok: ReadBool(root, "ok"),
+                Url: ReadString(root, "url"),
+                Title: ReadString(root, "title"),
+                Busy: ReadBool(root, "busy"),
+                ApprovalVisible: ReadBool(root, "approval"),
+                ComposerFound: ReadBool(root, "composerFound"),
+                ComposerEmpty: ReadBool(root, "composerEmpty"),
+                ComposerChars: ReadInt(root, "composerChars"),
+                AssistantSource: ReadString(root, "assistantSource"),
+                AssistantText: ReadString(root, "assistantText"),
+                Tail: ReadString(root, "tail"));
+            return true;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    public sealed record InjectResult(bool Ok, string Reason, bool Submitted, bool ViaButton, int Written, int ComposerLeft);
+
+    public static bool TryParseInjectResult(string? rawScriptResult, out InjectResult result)
+    {
+        result = new InjectResult(false, "unparsable", false, false, 0, 0);
+        var json = UnwrapScriptString(rawScriptResult);
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            result = new InjectResult(
+                Ok: ReadBool(root, "ok"),
+                Reason: ReadString(root, "reason"),
+                Submitted: ReadBool(root, "submitted"),
+                ViaButton: ReadBool(root, "viaButton"),
+                Written: ReadInt(root, "written"),
+                ComposerLeft: ReadInt(root, "composerLeft"));
+            return true;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    /// <summary>WebView2 会把脚本字符串结果再包一层 JSON 引号，这里剥壳。</summary>
+    public static string UnwrapScriptString(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || raw == "null") return "";
+        var value = raw.Trim();
+        if (!value.StartsWith('"')) return value;
+        try
+        {
+            var unwrapped = JsonSerializer.Deserialize<string>(value);
+            if (unwrapped != null) return unwrapped;
+        }
+        catch (JsonException) { }
+        return value;
+    }
+
+    private static string ReadString(JsonElement root, string name)
+        => root.TryGetProperty(name, out var node) && node.ValueKind == JsonValueKind.String
+            ? node.GetString() ?? "" : "";
+
+    private static bool ReadBool(JsonElement root, string name)
+        => root.TryGetProperty(name, out var node) && node.ValueKind is JsonValueKind.True or JsonValueKind.False
+            && node.GetBoolean();
+
+    private static int ReadInt(JsonElement root, string name)
+        => root.TryGetProperty(name, out var node) && node.ValueKind == JsonValueKind.Number
+            && node.TryGetInt32(out var value) ? value : 0;
+}

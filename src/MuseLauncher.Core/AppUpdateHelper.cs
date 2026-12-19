@@ -22,7 +22,26 @@ public static class AppUpdateHelper
         string AssetUrl,
         string AssetName,
         long AssetSizeBytes,
-        string HtmlUrl);
+        string HtmlUrl,
+        string FallbackAssetUrl = "",
+        string FallbackAssetName = "",
+        long FallbackAssetSizeBytes = 0)
+    {
+        /// <summary>选中的是增量包时，同时带一份全量包地址用于失败回退。</summary>
+        public bool HasFallback => !string.IsNullOrWhiteSpace(FallbackAssetUrl);
+
+        public bool IsPatchAsset => AssetName.Contains("patch", StringComparison.OrdinalIgnoreCase);
+
+        public ReleaseInfo AsFallback() => this with
+        {
+            AssetUrl = FallbackAssetUrl,
+            AssetName = FallbackAssetName,
+            AssetSizeBytes = FallbackAssetSizeBytes,
+            FallbackAssetUrl = "",
+            FallbackAssetName = "",
+            FallbackAssetSizeBytes = 0,
+        };
+    }
 
     public static bool ShouldAutoCheck(long lastCheckAtMs, long nowMs)
         => lastCheckAtMs <= 0 || (nowMs - lastCheckAtMs) >= AutoCheckIntervalMs;
@@ -82,10 +101,8 @@ public static class AppUpdateHelper
             var htmlUrl = root.TryGetProperty("html_url", out var urlProp) ? urlProp.GetString() ?? "" : "";
             if (string.IsNullOrWhiteSpace(htmlUrl)) htmlUrl = ReleasesWebUrl;
 
-            var assetUrl = "";
-            var assetName = "";
-            var assetSize = 0L;
-            var bestScore = -1;
+            var patch = new AssetPick();
+            var full = new AssetPick();
 
             if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
@@ -102,24 +119,41 @@ public static class AppUpdateHelper
                     var lower = name.ToLowerInvariant();
                     if (lower.Contains("smoke")) continue;
 
-                    var isPatch = lower.Contains("patch");
-                    if (isPatch && !SameMajorMinor(version, currentVersion)) continue;
                     var score = 1;
-                    if (isPatch) score += 10;
                     if (lower.Contains("win-x64")) score += 3;
                     if (lower.StartsWith("muselauncher")) score += 2;
                     if (lower.Contains("muse-launcher")) score += 2;
-                    if (score > bestScore)
+
+                    if (lower.Contains("patch"))
                     {
-                        bestScore = score;
-                        assetName = name;
-                        assetUrl = dl;
-                        assetSize = size;
+                        // 增量包只在「从当前版本起跳」时采用：资产名带 patch-from-<版本> 时按版本严格比对，
+                        // 老命名（无 from）只在同主次版本内可用。
+                        if (!PatchAppliesTo(name, version, currentVersion)) continue;
+                        if (score > patch.Score)
+                        {
+                            patch.Score = score;
+                            patch.Name = name;
+                            patch.Url = dl;
+                            patch.Size = size;
+                        }
+                    }
+                    else if (score > full.Score)
+                    {
+                        full.Score = score;
+                        full.Name = name;
+                        full.Url = dl;
+                        full.Size = size;
                     }
                 }
             }
 
-            return new ReleaseInfo(tag, version, title.Trim(), CleanReleaseNotes(rawBody), assetUrl, assetName, assetSize, htmlUrl);
+            var chosen = patch.Score >= 0 ? patch : full;
+            return new ReleaseInfo(
+                tag, version, title.Trim(), CleanReleaseNotes(rawBody),
+                chosen.Url, chosen.Name, chosen.Size, htmlUrl,
+                FallbackAssetUrl: patch.Score >= 0 ? full.Url : "",
+                FallbackAssetName: patch.Score >= 0 ? full.Name : "",
+                FallbackAssetSizeBytes: patch.Score >= 0 ? full.Size : 0);
         }
         catch (JsonException)
         {
@@ -157,6 +191,66 @@ public static class AppUpdateHelper
             prevBlank = false;
         }
         return sb.ToString().Trim();
+    }
+
+    private sealed class AssetPick
+    {
+        public int Score { get; set; } = -1;
+        public string Name { get; set; } = "";
+        public string Url { get; set; } = "";
+        public long Size { get; set; }
+    }
+
+    /// <summary>
+    /// 增量包是否可用：资产名形如 MuseLauncher-win-x64-patch-from-1.3.0-to-1.3.1.zip，
+    /// 要求 from 与当前版本一致；没有 from 段的老命名退化为「同主次版本」判断。
+    /// </summary>
+    public static bool PatchAppliesTo(string assetName, string releaseVersion, string? currentVersion)
+    {
+        if (string.IsNullOrWhiteSpace(assetName)) return false;
+        var current = NormalizeVersion(currentVersion);
+        if (string.IsNullOrEmpty(current)) return false;
+
+        if (TryPatchBaseVersion(assetName, out var from))
+            return VersionsEqual(from, current);
+
+        var target = NormalizeVersion(releaseVersion);
+        if (string.IsNullOrEmpty(target)) return false;
+        if (string.Equals(target, current, StringComparison.OrdinalIgnoreCase)) return false;
+        return SameMajorMinor(target, current);
+    }
+
+    /// <summary>从资产名里取 patch-from-&lt;版本&gt;-to-&lt;版本&gt; 的起始版本。</summary>
+    public static bool TryPatchBaseVersion(string assetName, out string from)
+    {
+        from = "";
+        const string marker = "patch-from-";
+        var index = assetName.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (index < 0) return false;
+        var rest = assetName[(index + marker.Length)..];
+        var to = rest.IndexOf("-to-", StringComparison.OrdinalIgnoreCase);
+        if (to <= 0) return false;
+        var value = NormalizeVersion(rest[..to]);
+        if (value.Length == 0) return false;
+        from = value;
+        return true;
+    }
+
+    /// <summary>版本数值相等比较（1.3 与 1.3.0 视为同一个版本；预发布段要求一致）。</summary>
+    public static bool VersionsEqual(string? a, string? b)
+    {
+        if (!TryParseVersion(a, out var aParts, out var aPre)) return false;
+        if (!TryParseVersion(b, out var bParts, out var bPre)) return false;
+        var len = Math.Max(aParts.Length, bParts.Length);
+        for (var i = 0; i < len; i++)
+        {
+            var av = i < aParts.Length ? aParts[i] : 0;
+            var bv = i < bParts.Length ? bParts[i] : 0;
+            if (av != bv) return false;
+        }
+        if (string.IsNullOrEmpty(aPre) != string.IsNullOrEmpty(bPre)) return false;
+        if (string.IsNullOrEmpty(aPre)) return true;
+        return string.Equals(aPre, bPre, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool SameMajorMinor(string remote, string? current)

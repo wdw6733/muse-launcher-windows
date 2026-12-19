@@ -61,6 +61,30 @@
 - 密码中的 `@`、`/`、`#` 等 URI 特殊字符需要百分号编码；测活与浏览器共用同一本机桥接实现。
 - 代理留空表示跟随系统网络；配置变化后安全销毁旧环境并重建，保留账号目录与登录数据。
 
+### PMO 编排（单入口派单，多账号执行）
+
+侧栏 → 全局设置 → **PMO 编排服务** 打开后，登录器在本机 `127.0.0.1:<端口>` 暴露 `/v1` RPC：
+外部 PMO（任意 OpenAI 兼容大模型或脚本）只对接这一个入口，任务被写进**每个工人账号自己的输入框**再提交，
+因此不存在"跨账号命令工人不认"的问题。
+
+- **签名 + 令牌双门禁**：Bearer 令牌防本机其他进程乱派单，`task_id/intent/capability/budget` 全部进 HMAC-SHA256 签名口径
+- **能力白名单 + 预算 + 截止时间**：越界直接 `403`，超时自动中断判 `failed`
+- **审批三级收敛**：自动审批助手 → `policy.json` 规则引擎（命中 allow 自动放行 / deny 直接停 / 其余升级）→ `blocked` 队列等一次批量裁决
+- **账本可回放**：`ledger.jsonl` 追加写，重启把中断任务放回队列
+- **状态机**：`queued → running → done / failed / blocked / cancelled / rejected`，`blocked` 可 `approve` 再入队
+
+配套客户端在 `pmo-client/`（纯标准库）：
+
+```bash
+python pmo_client.py selftest
+python pmo_client.py submit --intent "整理本周公众号选题" --to acct-3
+python pmo_client.py fanout --intent "同一任务并行" --to acct-1,acct-2
+python pmo_client.py watch
+python pmo_client.py approve <task_id>
+```
+
+完整协议、策略文件、故障排查见 [docs/PMO-ORCHESTRATION.md](docs/PMO-ORCHESTRATION.md)。
+
 ### 数据和恢复
 
 | 数据 | 位置 |
@@ -70,6 +94,16 @@
 | 文件级滚动备份 | `%APPDATA%\MuseLauncher\accounts.json.bak` |
 | 每账号 Cookie、网页存储 | `%LOCALAPPDATA%\MuseLauncher\Profiles\acct_N\` |
 | 运行日志 | `%LOCALAPPDATA%\MuseLauncher\log.txt` |
+
+### 更新方式
+
+两条都只需在客户端点两下：
+
+- **检查更新**（主力路径）：Actions 在云端打包并发布 Release，客户端启动后自动检查（每 24 小时一次）并点亮红点提醒；点「下载安装包」优先装**增量包**——逐文件 SHA256 差分，通常几百 KB 而不是几十 MB；增量不适用或损坏时自动回退全量包。
+- **本地安装包**（备用）：全局设置 → 「本地安装包」→ 选 zip，走同一套覆盖/回滚逻辑。
+
+账号、设置、`Orchestration`（令牌/密钥/账本）与各账号浏览器档案都在 `AppData`，升级只覆盖程序文件。
+发版细节见 [docs/RELEASE-AND-UPDATE.md](docs/RELEASE-AND-UPDATE.md)。
 
 ### 测试与构建
 
@@ -110,6 +144,33 @@ Windows desktop edition of [muse-launcher](https://github.com/seekstars306/muse-
 - **Encrypted Credential Migration (`.musecred`)**: Export/import all accounts (profiles, avatars, proxies, and `muse.ai` cookies) using PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-GCM. Import always appends without overwriting existing local accounts.
 - **Memory & Idle Management**: Keeps up to 4 active WebView2 sessions and suspends idle background sessions after 3 minutes (skipping active voice calls, downloads, or running tasks).
 - **Shortcuts**: `F11` fullscreen, `Esc` collapse drawer / exit fullscreen, `Ctrl+Shift+B` hide/show sidebar.
+
+### PMO Orchestration (single entry point, multi-account execution)
+
+Enable **Global Settings → PMO Orchestration** to expose a loopback `/v1` RPC on `127.0.0.1:<port>`.
+An external PMO (any OpenAI-compatible model or plain script) talks to that single entry point; each task is
+written into the target worker's **own composer** and submitted there — so "another account told me to do it"
+is no longer a thing the worker can refuse.
+
+- **Token + HMAC gate**: bearer token blocks unrelated local processes, and `task_id/intent/capability/budget` all
+  participate in the HMAC-SHA256 canonical signature (byte-identical across languages)
+- **Capability whitelist, budget, deadline**: out-of-scope requests get `403`; over-budget tasks are stopped and failed
+- **Three-tier approval convergence**: Auto-Approve assistant → `policy.json` rule engine (allow / deny / escalate)
+  → `blocked` queue for one-shot batch decisions
+- **Replayable ledger**: append-only `ledger.jsonl`; interrupted tasks are requeued on restart
+
+Client tools live in `pmo-client/` (stdlib only). Full protocol and troubleshooting:
+[docs/PMO-ORCHESTRATION.md](docs/PMO-ORCHESTRATION.md).
+
+### Updating
+
+Both paths are two clicks inside the client:
+
+- **Check for updates** (main path): Actions builds and publishes the Release in the cloud; the client auto-checks every 24 hours and shows a red dot. Installing prefers the **delta package** — a per-file SHA256 diff that is usually a few hundred KB instead of tens of MB — and falls back to the full package automatically when the delta does not apply or is corrupt.
+- **Local package** (fallback): Global Settings → *Local package* → pick a zip; same deploy/rollback path.
+
+Accounts, settings, the `Orchestration` folder (token/key/ledger) and per-account browser profiles all live under `AppData`; only program files are replaced.
+Release pipeline details: [docs/RELEASE-AND-UPDATE.md](docs/RELEASE-AND-UPDATE.md).
 
 ### Build & Test
 

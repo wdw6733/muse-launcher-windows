@@ -186,6 +186,7 @@ public partial class MainWindow : Window
             ProbeNonAliveSoon();
             _ = RefreshStaleUsageAsync();
             if (store.IsSyncEnabled()) _ = sync.RunAsync();
+            StartOrchestrationIfEnabled();
             _ = AutoCheckUpdateSoonAsync();
         };
     }
@@ -433,6 +434,8 @@ public partial class MainWindow : Window
         var parts = new List<string>();
         if (autoApproveLevel > AutoApproveHelper.LevelOff) parts.Add(Strings.F(nameof(Strings.GsBadgeApproveFmt), autoApproveLevel));
         if (taskBoardEnabled) parts.Add(Strings.GsBadgeTask);
+        if (orchestrator?.IsRunning == true)
+            parts.Add(Strings.F(nameof(Strings.GsBadgeOrchestrationFmt), orchestrator.Port));
         if (parts.Count > 0)
         {
             GlobalSettingsBadge.Text = string.Join(" · ", parts);
@@ -889,10 +892,17 @@ public partial class MainWindow : Window
             setAutoApproveLevel: SetAutoApproveLevel,
             toggleTaskBoard: ToggleTaskBoard,
             toggleCompletionSound: ToggleCompletionSound,
+            orchestrationEnabled: store.IsOrchestrationEnabled(),
+            orchestrationPort: store.GetOrchestrationPort(),
+            orchestrationStatus: OrchestrationStatusSummary(),
+            toggleOrchestration: ToggleOrchestration,
+            setOrchestrationPort: SetOrchestrationPort,
+            copyOrchestrationToken: CopyOrchestrationToken,
             pickDownloadDir: PickDownloadDirectory,
             resetDownloadDir: ResetDownloadDirectory,
             openCredentials: () => OnCredentialsClick(this, new RoutedEventArgs()),
             checkUpdate: () => OnCheckUpdateClick(this, new RoutedEventArgs()),
+            installLocalUpdate: InstallLocalUpdate,
             syncEnabled: store.IsSyncEnabled(),
             syncKey: store.GetSyncKey(),
             syncUsername: store.GetSyncUsername(),
@@ -1748,6 +1758,7 @@ public partial class MainWindow : Window
         if (credentialTransferBusy) return;
         if (closing) return;
         closing = true;
+        StopOrchestrator();
         idleSuspendTimer.Stop();
         pendingPollTimer.Stop();
         PendingPopup.IsOpen = false;

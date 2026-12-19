@@ -4,3 +4,7 @@ publish/
 TestResults/
 *.user
 .vs/
+
+# python
+__pycache__/
+*.pyc

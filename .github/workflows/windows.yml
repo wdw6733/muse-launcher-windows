@@ -1,46 +1,111 @@
 name: Build Windows
+
 permissions:
   contents: write
+
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'tests/**', 'MuseLauncher.sln', '.github/workflows/windows.yml']
+    paths: ['src/**', 'tests/**', 'scripts/**', 'MuseLauncher.sln', '.github/workflows/windows.yml']
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - name: Read version from csproj
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = Get-Content src/MuseLauncher/MuseLauncher.csproj -Raw
+          if ($raw -notmatch '<InformationalVersion>([^<]+)</InformationalVersion>') { throw 'InformationalVersion not found in csproj' }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          Write-Host "target version: $($Matches[1])"
+
       - name: Core regression tests
         run: dotnet test tests/MuseLauncher.Core.Tests -c Release
+
       - name: Publish win-x64 self-contained
         run: dotnet publish src/MuseLauncher -c Release -r win-x64 --self-contained true -o publish/release-win-x64
+
+      - name: Verify package version matches csproj
+        shell: pwsh
+        env:
+          TARGET_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $info = (Get-Item publish/release-win-x64/MuseLauncher.exe).VersionInfo
+          Write-Host "包内 ProductVersion=$($info.ProductVersion) FileVersion=$($info.FileVersion) / csproj=$TARGET_VERSION"
+          $product = ([string]$info.ProductVersion).Split('+')[0].Trim()
+          if ($product -ne $TARGET_VERSION) {
+            throw "版本不同步：包内自报 $product，csproj 是 $TARGET_VERSION。客户端会永远提示同一个旧版本，先修 csproj 四个字段再发版"
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: muse-launcher-windows
           path: publish/release-win-x64
-      - name: Package release zip and patch zip
+
+      - name: Package full zip
         shell: pwsh
         run: |
+          if (-not (Test-Path publish/release-win-x64/MuseLauncher.exe)) { throw 'publish output missing MuseLauncher.exe' }
           Compress-Archive -Path publish/release-win-x64/* -DestinationPath muse-launcher-windows.zip -Force
-          $patchFiles = @('MuseLauncher.exe','MuseLauncher.dll','MuseLauncher.Core.dll','MuseLauncher.deps.json','MuseLauncher.runtimeconfig.json') |
-            ForEach-Object { Join-Path 'publish/release-win-x64' $_ } |
-            Where-Object { Test-Path $_ }
-          Compress-Archive -Path $patchFiles -DestinationPath MuseLauncher-win-x64-patch.zip -Force
+
+      - name: Build delta zip against previous release
+        shell: pwsh
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $tag = "v$TARGET_VERSION"
+          $prev = gh release list --limit 20 --exclude-drafts --json tagName --jq '.[] | .tagName' |
+                  Where-Object { $_ -ne $tag } | Select-Object -First 1
+          if (-not $prev) { Write-Host '没有上一版 release，跳过增量包'; exit 0 }
+          Write-Host "上一版：$prev"
+
+          gh release download $prev --pattern 'muse-launcher-windows.zip' --dir prev --clobber
+          if (-not (Test-Path prev/muse-launcher-windows.zip)) {
+            Write-Host '上一版没有全量包，跳过增量包'
+            exit 0
+          }
+          Expand-Archive -Path prev/muse-launcher-windows.zip -DestinationPath prev/expanded -Force
+
+          $from = $prev.TrimStart('v')
+          $out = "MuseLauncher-win-x64-patch-from-$from-to-$TARGET_VERSION.zip"
+          ./scripts/make-patch.ps1 -CurrentDir publish/release-win-x64 `
+            -TargetVersion $TARGET_VERSION -PreviousDir prev/expanded -PreviousVersion $from -OutFile $out
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          $raw = Get-Content src/MuseLauncher/MuseLauncher.csproj -Raw
-          if ($raw -notmatch '<Version>([^<]+)</Version>') { throw 'Version not found in csproj' }
-          $tag = 'v' + $Matches[1]
-          gh release upload $tag muse-launcher-windows.zip MuseLauncher-win-x64-patch.zip --clobber
-          if ($LASTEXITCODE -eq 0) { gh release edit $tag --notes-file release-notes.md }
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag muse-launcher-windows.zip MuseLauncher-win-x64-patch.zip --title "Muse Launcher Windows $tag" --notes-file release-notes.md
-            if ($LASTEXITCODE -ne 0) { throw 'gh release publish failed' }
+          $tag = "v$TARGET_VERSION"
+          $assets = @((Resolve-Path muse-launcher-windows.zip).Path)
+          $patch = Get-ChildItem -Filter 'MuseLauncher-win-x64-patch-from-*.zip' | Select-Object -First 1
+          if ($patch) {
+            Write-Host "附带增量包：$($patch.Name)"
+            $assets += $patch.FullName
+          } else {
+            Write-Host '本次只有全量包'
           }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+            gh release edit $tag --notes-file release-notes.md
+            if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
+          } else {
+            gh release create $tag @assets --title "Muse Launcher Windows $tag" --notes-file release-notes.md
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          }
+          Write-Host "已发布 $tag（$($assets.Count) 个资产）"

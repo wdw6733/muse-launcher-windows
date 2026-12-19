@@ -14,10 +14,17 @@ public partial class GlobalSettingsWindow : Window
     private readonly Func<int, int> setAutoApproveLevel;
     private readonly Func<bool> toggleTaskBoard;
     private readonly Func<bool> toggleCompletionSound;
+    private readonly Func<bool> toggleOrchestration;
+    private readonly Func<int, int> setOrchestrationPort;
+    private readonly Func<string> copyOrchestrationToken;
+    private bool orchestrationEnabled;
+    private int orchestrationPort;
+    private string orchestrationStatus;
     private readonly Func<string> pickDownloadDir;
     private readonly Func<string> resetDownloadDir;
     private readonly Action openCredentials;
     private readonly Action checkUpdate;
+    private readonly Action installLocalUpdate;
     private readonly Func<bool> toggleSync;
     private readonly Action<string> setSyncKey;
     private readonly Action<string> setSyncUsername;
@@ -58,10 +65,17 @@ public partial class GlobalSettingsWindow : Window
         Func<int, int> setAutoApproveLevel,
         Func<bool> toggleTaskBoard,
         Func<bool> toggleCompletionSound,
+        bool orchestrationEnabled,
+        int orchestrationPort,
+        string orchestrationStatus,
+        Func<bool> toggleOrchestration,
+        Func<int, int> setOrchestrationPort,
+        Func<string> copyOrchestrationToken,
         Func<string> pickDownloadDir,
         Func<string> resetDownloadDir,
         Action openCredentials,
         Action checkUpdate,
+        Action installLocalUpdate,
         bool syncEnabled,
         string syncKey,
         string syncUsername,
@@ -101,10 +115,17 @@ public partial class GlobalSettingsWindow : Window
         this.setAutoApproveLevel = setAutoApproveLevel;
         this.toggleTaskBoard = toggleTaskBoard;
         this.toggleCompletionSound = toggleCompletionSound;
+        this.orchestrationEnabled = orchestrationEnabled;
+        this.orchestrationPort = orchestrationPort;
+        this.orchestrationStatus = orchestrationStatus ?? "";
+        this.toggleOrchestration = toggleOrchestration;
+        this.setOrchestrationPort = setOrchestrationPort;
+        this.copyOrchestrationToken = copyOrchestrationToken;
         this.pickDownloadDir = pickDownloadDir;
         this.resetDownloadDir = resetDownloadDir;
         this.openCredentials = openCredentials;
         this.checkUpdate = checkUpdate;
+        this.installLocalUpdate = installLocalUpdate;
         this.hasUpdate = hasUpdate;
         this.currentVersion = currentVersion;
         palette = ThemePalette.For(isDarkTheme);
@@ -118,6 +139,8 @@ public partial class GlobalSettingsWindow : Window
         SyncAddrBox.Text = syncAddresses ?? "";
         SyncStatusText.Text = syncStatus ?? "";
         CeoUrlBox.Text = CeoPlatformHelper.Normalize(ceoPlatformUrl);
+        OrchestrationPortBox.Text = this.orchestrationPort.ToString();
+        RefreshOrchestrationVisual();
         SelectLevelRadio(autoApproveLevel);
         suppressLevelEvents = false;
         ApplyLanguage();
@@ -160,6 +183,13 @@ public partial class GlobalSettingsWindow : Window
         LblTaskBoard.Text = Strings.GsTaskBoardTitle;
         SubTaskBoard.Text = Strings.GsTaskBoardSub;
 
+        LblOrchestration.Text = Strings.GsOrchTitle;
+        SubOrchestration.Text = Strings.GsOrchSub;
+        LblOrchestrationPort.Text = Strings.GsOrchPort;
+        BtnOrchestrationPort.Content = Strings.GsOrchSavePort;
+        BtnOrchestrationToken.Content = Strings.GsOrchCopyToken;
+        LblOrchestrationStatusTitle.Text = Strings.GsOrchStatus;
+
         LblSound.Text = Strings.GsSoundTitle;
         SubSound.Text = Strings.GsSoundSub;
 
@@ -174,6 +204,7 @@ public partial class GlobalSettingsWindow : Window
         SubCeo.Text = Strings.GsCeoSub;
         LblCeoAddr.Text = Strings.GsCeoAddr;
         BtnOpenCeo.Content = Strings.GsCeoOpen;
+        BtnLocalUpdate.Content = Strings.GsLocalUpdate;
 
         LblProxyCheck.Text = Strings.GsProxyCheckTitle;
         SubProxyCheck.Text = Strings.GsProxyCheckSub;
@@ -211,6 +242,7 @@ public partial class GlobalSettingsWindow : Window
 
         RefreshTaskBoardToggleVisual();
         RefreshSoundToggleVisual();
+        RefreshOrchestrationVisual();
         RefreshLoginToggleVisual();
         RefreshSyncToggleVisual();
 
@@ -330,7 +362,7 @@ public partial class GlobalSettingsWindow : Window
             title.Foreground = palette.Foreground;
         foreach (var sub in new[] { SubTheme, SubLanguage, SubAutoApprove, SubTaskBoard, SubSound, SubLogin, SubSync, SubProxyCheck, ProxyCheckSummary, SubDownload, SubCredentials, SubCeo, SubUpdate, TxtL0Desc, TxtL1Desc, TxtL2Desc, TxtL3Desc, TxtL4Desc })
             sub.Foreground = palette.MutedText;
-        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnSyncNow, BtnProxyCheck, BtnOpenCeo })
+        foreach (var btn in new[] { BtnThemeToggle, BtnResetDir, BtnPickDir, BtnCredentials, BtnCheckUpdate, BtnLocalUpdate, BtnSyncNow, BtnProxyCheck, BtnOpenCeo })
         {
             btn.Background = palette.ButtonBg;
             btn.Foreground = palette.Foreground;
@@ -365,6 +397,38 @@ public partial class GlobalSettingsWindow : Window
         currentLanguagePref = LanguageHelper.Normalize(setLanguage(chosen));
         ApplyLanguage();
         RefreshDynamicText(CurrentSelectedLevel());
+    }
+
+    private void RefreshOrchestrationVisual()
+    {
+        BtnOrchestrationToggle.Content = orchestrationEnabled ? Strings.GsStateOn : Strings.GsStateOff;
+        BtnOrchestrationToggle.Background = orchestrationEnabled ? palette.Accent : palette.ButtonBg;
+        BtnOrchestrationToggle.Foreground = orchestrationEnabled ? Brushes.White : palette.Foreground;
+        OrchestrationStatusText.Text = string.IsNullOrEmpty(orchestrationStatus) ? Strings.OrchStatusOff : orchestrationStatus;
+    }
+
+    private void OnOrchestrationToggleClick(object sender, RoutedEventArgs e)
+    {
+        orchestrationEnabled = toggleOrchestration();
+        orchestrationStatus = orchestrationEnabled ? Strings.OrchStatusWaiting : Strings.OrchStatusOff;
+        RefreshOrchestrationVisual();
+    }
+
+    private void OnOrchestrationPortClick(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse((OrchestrationPortBox.Text ?? "").Trim(), out var port) || port < 1024 || port > 65535)
+        {
+            OrchestrationStatusText.Text = Strings.GsOrchPortInvalid;
+            return;
+        }
+        orchestrationPort = setOrchestrationPort(port);
+        OrchestrationPortBox.Text = orchestrationPort.ToString();
+        OrchestrationStatusText.Text = Strings.F(nameof(Strings.OrchPortAppliedFmt), orchestrationPort);
+    }
+
+    private void OnOrchestrationTokenClick(object sender, RoutedEventArgs e)
+    {
+        OrchestrationStatusText.Text = copyOrchestrationToken();
     }
 
     private void OnTaskBoardToggleClick(object sender, RoutedEventArgs e)
@@ -424,6 +488,8 @@ public partial class GlobalSettingsWindow : Window
         Close();
         openCredentials();
     }
+
+    private void OnLocalUpdateClick(object sender, RoutedEventArgs e) => installLocalUpdate();
 
     private void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {

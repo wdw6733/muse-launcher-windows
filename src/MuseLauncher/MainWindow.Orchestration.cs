@@ -1,0 +1,312 @@
+using System.Text.RegularExpressions;
+using System.Windows;
+using MuseLauncher.Core;
+using MuseLauncher.Core.Orchestration;
+
+namespace MuseLauncher;
+
+/// <summary>
+/// PMO 编排接入层：MainWindow 直接实现 <see cref="IWorkerHosts"/>，
+/// 把「账号列表 / 会话预载 / 页面快照 / 注入 / 中断 / 点审批」暴露给编排引擎。
+/// 引擎在后台线程决策，WebView2 调用一律 Dispatcher 回 UI 线程，避免线程亲和崩溃。
+/// </summary>
+public partial class MainWindow : IWorkerHosts
+{
+    private static readonly Regex AllowOptionPattern =
+        new("(允许|批准|同意|授权|allow|approve|permit)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex DenyOptionPattern =
+        new("(拒绝|不允许|取消|reject|deny|cancel|never)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private OrchestrationEngine? orchestrator;
+    private OrchestrationPaths? orchestrationPaths;
+
+    internal bool IsOrchestrationRunning => orchestrator?.IsRunning == true;
+
+    /// <summary>启动时按持久化开关自动拉起编排服务。</summary>
+    private void StartOrchestrationIfEnabled()
+    {
+        if (orchestrator != null) return;
+        if (!store.IsOrchestrationEnabled()) return;
+        StartOrchestrator();
+    }
+
+    internal bool ToggleOrchestration() => SetOrchestrationEnabled(!store.IsOrchestrationEnabled());
+
+    internal bool SetOrchestrationEnabled(bool enabled)
+    {
+        if (closing) return store.IsOrchestrationEnabled();
+        try { store.SetOrchestrationEnabled(enabled); }
+        catch (Exception ex)
+        {
+            ReportOperationFailure(Strings.OrchSaveFailed, ex);
+            return store.IsOrchestrationEnabled();
+        }
+        if (enabled) StartOrchestrator();
+        else StopOrchestrator();
+        UpdateOrchestrationBadge();
+        Toast(enabled ? Strings.ToastOrchestrationOn : Strings.ToastOrchestrationOff);
+        return enabled;
+    }
+
+    private void StartOrchestrator(bool ignoreEnabledCheck = false)
+    {
+        if (orchestrator != null)
+        {
+            if (orchestrator.IsRunning) return;
+            // 上次启动失败（端口被占用等）残留的实例：清掉再重建，否则开关会卡在「打不开」。
+            var stale = orchestrator;
+            orchestrator = null;
+            _ = stale.StopAsync();
+        }
+        if (!ignoreEnabledCheck && !store.IsOrchestrationEnabled()) return;
+        orchestrationPaths ??= OrchestrationPaths.Default();
+        var engine = new OrchestrationEngine(this, orchestrationPaths,
+            log: line => Log.I("MusePMO", line));
+        engine.StateChanged += OnOrchestrationStateChanged;
+        orchestrator = engine;
+        var port = store.GetOrchestrationPort();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await engine.StartAsync(port);
+                Log.I("MusePMO", $"started port={engine.Port}");
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+            {
+                Log.I("MusePMO", "start failed " + ex.GetType().Name);
+            }
+            _ = Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpdateOrchestrationBadge();
+                Toast(engine.IsRunning
+                    ? Strings.F(nameof(Strings.ToastOrchestrationOnFmt), engine.Port)
+                    : Strings.ToastOrchestrationFailed);
+            }));
+        });
+    }
+
+    private void StopOrchestrator()
+    {
+        var engine = orchestrator;
+        orchestrator = null;
+        if (engine == null) return;
+        engine.StateChanged -= OnOrchestrationStateChanged;
+        _ = engine.StopAsync();
+    }
+
+    private void OnOrchestrationStateChanged()
+    {
+        if (closing) return;
+        _ = Dispatcher.BeginInvoke(new Action(UpdateOrchestrationBadge));
+    }
+
+    /// <summary>侧栏/设置里的状态摘要：「运行中 · 端口 47615 · 队列 3」。</summary>
+    internal string OrchestrationStatusSummary()
+    {
+        var engine = orchestrator;
+        if (engine == null || !engine.IsRunning) return Strings.OrchStatusOff;
+        return Strings.F(nameof(Strings.OrchStatusRunningFmt), engine.Port, engine.Ledger.PendingCount);
+    }
+
+    internal int GetOrchestrationPort() => store.GetOrchestrationPort();
+
+    internal int SetOrchestrationPort(int port)
+    {
+        var clamped = Math.Clamp(port, 1024, 65535);
+        try { store.SetOrchestrationPort(clamped); }
+        catch (Exception ex) { ReportOperationFailure(Strings.OrchSaveFailed, ex); return store.GetOrchestrationPort(); }
+        if (orchestrator == null) return clamped;
+        var restart = orchestrator;
+        orchestrator = null;
+        _ = Task.Run(async () =>
+        {
+            await restart.StopAsync();
+            await restart.DisposeAsync();
+            _ = Dispatcher.BeginInvoke(new Action(() => StartOrchestrator(ignoreEnabledCheck: true)));
+        });
+        return clamped;
+    }
+
+    internal string CopyOrchestrationToken()
+    {
+        var engine = orchestrator;
+        if (engine == null || !engine.IsRunning) return Strings.OrchTokenUnavailable;
+        try
+        {
+            Clipboard.SetText(engine.Token);
+            return Strings.OrchTokenCopied;
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+        {
+            return Strings.OrchTokenCopyFailed;
+        }
+    }
+
+    private void UpdateOrchestrationBadge() => UpdateGlobalSettingsBadge();
+
+    // ===== IWorkerHosts =====
+
+    public IReadOnlyList<WorkerAccountInfo> ListAccounts()
+    {
+        var hosted = sessions?.Snapshot() ?? new Dictionary<long, AccountWebHost>();
+        var list = new List<WorkerAccountInfo>();
+        foreach (var account in store.All())
+        {
+            hosted.TryGetValue(account.Id, out var host);
+            list.Add(new WorkerAccountInfo(
+                account.Id,
+                account.Name ?? "",
+                account.Logged,
+                host != null && !host.IsDisposed,
+                host?.IsBusyInBackground ?? false,
+                host?.CurrentUrl ?? ""));
+        }
+        return list;
+    }
+
+    public Task<bool> EnsureSessionAsync(long accountId, CancellationToken token)
+        => Dispatcher.InvokeAsync(() => EnsureWorkerSessionCoreAsync(accountId, token)).Task.Unwrap();
+
+    public Task<ComposerScript.ComposerSnapshot?> SnapshotAsync(long accountId, CancellationToken token)
+        => Dispatcher.InvokeAsync(() => SnapshotWorkerCoreAsync(accountId, token)).Task.Unwrap();
+
+    public Task<ComposerScript.InjectResult?> InjectAsync(long accountId, string text, CancellationToken token)
+        => Dispatcher.InvokeAsync(() => InjectWorkerCoreAsync(accountId, text, token)).Task.Unwrap();
+
+    public Task<bool> StopAsync(long accountId, CancellationToken token)
+        => Dispatcher.InvokeAsync(() => StopWorkerCoreAsync(accountId)).Task.Unwrap();
+
+    public Task<int> ApprovePendingAsync(long accountId, int maxClicks, CancellationToken token)
+        => Dispatcher.InvokeAsync(() => ApproveWorkerCoreAsync(accountId, maxClicks)).Task.Unwrap();
+
+    private async Task<bool> EnsureWorkerSessionCoreAsync(long accountId, CancellationToken token)
+    {
+        if (closing || sessions == null) return false;
+        var account = store.FindById(accountId);
+        if (account is not { Logged: true }) return false;
+
+        if (sessions.Snapshot().TryGetValue(accountId, out var existing) && !existing.IsDisposed)
+        {
+            if (existing.IsSuspended) existing.ResumeIfSuspended();
+            return true;
+        }
+        if (sessions.HasPendingActivations) return false;
+
+        try
+        {
+            var resolved = await ProxyResolver.ResolveAsync(account, token);
+            effectiveProxies[accountId] = resolved;
+            var host = await sessions.EnsureAsync(accountId,
+                new BrowserSessionConfiguration(resolved.Address, account.ForceProxy,
+                    ProfilePath(accountId), resolved.Source),
+                token);
+            if (host == null)
+            {
+                Log.I("MusePMO", $"ensure-null id={accountId}");
+                return false;
+            }
+            if (host.IsSuspended) host.ResumeIfSuspended();
+            RefreshVisibleState();
+            return true;
+        }
+        catch (OperationCanceledException) { return false; }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            Log.I("MusePMO", $"ensure failed id={accountId} type={ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    private async Task<ComposerScript.ComposerSnapshot?> SnapshotWorkerCoreAsync(long accountId, CancellationToken token)
+    {
+        if (closing || sessions == null) return null;
+        if (!sessions.Snapshot().TryGetValue(accountId, out var host)) return null;
+        if (host.IsDisposed || host.IsSuspended || host.Control.CoreWebView2 == null) return null;
+        if (!MuseUrlHelper.IsMusePage(host.CurrentUrl)) return null;
+        try
+        {
+            var raw = await host.Core.ExecuteScriptAsync(ComposerScript.BuildSnapshotScript())
+                .WaitAsync(TimeSpan.FromSeconds(20), token);
+            return ComposerScript.TryParseSnapshot(raw, out var snapshot) ? snapshot : null;
+        }
+        catch (TimeoutException) { return null; }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            Log.I("MusePMO", $"snapshot failed id={accountId} type={ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    private async Task<ComposerScript.InjectResult?> InjectWorkerCoreAsync(long accountId, string text,
+        CancellationToken token)
+    {
+        if (closing || sessions == null) return null;
+        if (!sessions.Snapshot().TryGetValue(accountId, out var host)) return null;
+        if (host.IsDisposed || host.Control.CoreWebView2 == null) return null;
+        try
+        {
+            if (host.IsSuspended) host.ResumeIfSuspended();
+            var raw = await host.Core.ExecuteScriptAsync(ComposerScript.BuildInjectScript(text))
+                .WaitAsync(TimeSpan.FromSeconds(40), token);
+            return ComposerScript.TryParseInjectResult(raw, out var result) ? result : null;
+        }
+        catch (TimeoutException)
+        {
+            return new ComposerScript.InjectResult(false, "inject-timeout", false, false, 0, 0);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            Log.I("MusePMO", $"inject failed id={accountId} type={ex.GetType().Name}");
+            return new ComposerScript.InjectResult(false, ex.GetType().Name, false, false, 0, 0);
+        }
+    }
+
+    private async Task<bool> StopWorkerCoreAsync(long accountId)
+    {
+        if (closing || sessions == null) return false;
+        if (!sessions.Snapshot().TryGetValue(accountId, out var host)) return false;
+        if (host.IsDisposed || host.Control.CoreWebView2 == null) return false;
+        try
+        {
+            var raw = await host.Core.ExecuteScriptAsync(ComposerScript.BuildStopScript());
+            return ComposerScript.UnwrapScriptString(raw).Contains("stopped", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            Log.I("MusePMO", $"stop failed id={accountId} type={ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    private async Task<int> ApproveWorkerCoreAsync(long accountId, int maxClicks)
+    {
+        if (closing || sessions == null) return 0;
+        if (!sessions.Snapshot().TryGetValue(accountId, out var host)) return 0;
+        if (host.IsDisposed) return 0;
+        try
+        {
+            var pending = await host.DetectPendingRequestsAsync();
+            if (pending == null || pending.Count == 0) return 0;
+            var clicked = 0;
+            foreach (var request in pending)
+            {
+                if (clicked >= maxClicks) break;
+                var option = request.Options.FirstOrDefault(o =>
+                    AllowOptionPattern.IsMatch(o.Text) && !DenyOptionPattern.IsMatch(o.Text));
+                if (option == null) continue;
+                if (await host.ClickPendingOptionAsync(request, option))
+                {
+                    clicked++;
+                    Log.I("MusePMO", $"approval clicked id={accountId} text={option.Text}");
+                }
+            }
+            return clicked;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            Log.I("MusePMO", $"approve failed id={accountId} type={ex.GetType().Name}");
+            return 0;
+        }
+    }
+}
