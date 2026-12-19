@@ -85,16 +85,29 @@ public static class OrchestrationDirective
         return new DirectiveParseResult(DirectiveOutcome.None, text.Trim(), "", false);
     }
 
-    /// <summary>宽松解析：结果块允许被写成 "[/PMO-RESULT]" 或缺失闭合标记（取到文本末尾）。</summary>
+    /// <summary>宽松解析：结果块允许被写成 "[/PMO-RESULT]" 或缺失闭合标记（取到文本末尾）。
+    /// 跳过指令正文里的示例块（占位 summary），否则从页面尾部文本回收时会把示例误判成真结果。</summary>
     private static (int Index, string Body) LastBlock(string text, string open, string close)
     {
-        var openIndex = text.LastIndexOf(open, StringComparison.Ordinal);
-        if (openIndex < 0) return (-1, "");
-        var bodyStart = openIndex + open.Length;
-        var closeIndex = text.IndexOf(close, bodyStart, StringComparison.Ordinal);
-        var body = closeIndex < 0 ? text[bodyStart..] : text[bodyStart..closeIndex];
-        return (openIndex, body.Trim());
+        var searchFrom = text.Length;
+        while (searchFrom > 0)
+        {
+            var openIndex = text.LastIndexOf(open, searchFrom - 1, StringComparison.Ordinal);
+            if (openIndex < 0) return (-1, "");
+            var bodyStart = openIndex + open.Length;
+            var closeIndex = text.IndexOf(close, bodyStart, StringComparison.Ordinal);
+            var body = (closeIndex < 0 ? text[bodyStart..] : text[bodyStart..closeIndex]).Trim();
+            if (!IsExampleBody(body)) return (openIndex, body);
+            searchFrom = openIndex;
+        }
+        return (-1, "");
     }
+
+    private static bool IsExampleBody(string body)
+        => body.Contains("一句话结论", StringComparison.Ordinal)
+           || body.Contains("产出物或落地位置", StringComparison.Ordinal)
+           || body.Contains("卡在哪", StringComparison.Ordinal)
+           || body.Contains("需要人或授权确认什么", StringComparison.Ordinal);
 
     private static bool ReadOk(string body)
     {
