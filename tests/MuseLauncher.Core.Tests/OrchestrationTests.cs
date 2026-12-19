@@ -310,6 +310,8 @@ public class OrchestrationDirectiveTest
         Assert.Contains("limit: 50", text);
         Assert.Contains(OrchestrationDirective.ResultOpen, text);
         Assert.Contains(OrchestrationDirective.BlockedOpen, text);
+        // v1.3.8：工人不弹选项卡反问，日常选择按意图自选，红线才受阻。
+        Assert.Contains("不要弹选项卡", text);
     }
 
     [Fact]
@@ -490,6 +492,8 @@ public class ComposerScriptTest
         Assert.Contains("styleShown", ComposerScript.BuildStopScript());
         var detect = PendingRequestDetector.BuildDetectScript();
         Assert.DoesNotContain("getBoundingClientRect", detect);
+        // v1.3.8：聊天内选项卡（整句按钮组）也要检出，供引擎按意图自动裁决。
+        Assert.Contains("tier: 3", detect);
     }
 }
 
@@ -556,7 +560,7 @@ public class OrchestrationEngineTest
 
         public Task<bool> StopAsync(long accountId, CancellationToken token) => Task.FromResult(true);
 
-        public Task<int> ApprovePendingAsync(long accountId, int maxClicks, CancellationToken token)
+        public Task<int> ApprovePendingAsync(long accountId, int maxClicks, string intent, CancellationToken token)
         {
             if (Approval) ApprovalClicks++;
             return Task.FromResult(Approval ? 1 : 0);
