@@ -1,6 +1,4 @@
-using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
-using System.Windows.Interop;
 using System.Windows;
 using MuseLauncher.Core;
 using MuseLauncher.Core.Orchestration;
@@ -199,6 +197,11 @@ public partial class MainWindow : IWorkerHosts
         {
             if (backgroundRenderAccounts.Remove(accountId))
             {
+                if (sessions?.Snapshot().TryGetValue(accountId, out var host) == true && !host.IsDisposed)
+                {
+                    host.Control.Width = double.NaN;
+                    host.Control.Height = double.NaN;
+                }
                 Log.I("MusePMO", $"background-render release id={accountId}");
                 RefreshVisibleState();
             }
@@ -234,19 +237,27 @@ public partial class MainWindow : IWorkerHosts
     /// 做法：目标账号 WebView 在当前账号下层后台渲染——Visibility=Visible 且有真实
     /// 布局尺寸（发送按钮找得到、via=button 成立），但被当前账号页完全遮住，
     /// 用户看到的页签、窗口焦点都不变；主窗口绝不 Show/Activate 抢前台。
-    /// 窗口最小化/隐藏时用 SW_SHOWNOACTIVATE 无激活恢复并沉到最底层，
-    /// 只为让 WebView 有真实尺寸，不抢焦点、不盖用户当前窗口。
+    /// 硬标准：主窗口不 Activate、不置顶、不还原最小化，绝不打断用户当前应用
+    /// （如微信回复）；窗口最小化/后台时给下层 WebView 显式尺寸保注入。
     /// </summary>
     private async Task<bool> ActivateWorkerWindowAsync(long accountId, CancellationToken token)
     {
         if (closing || sessions == null) return false;
         try
         {
-            RestoreWindowWithoutActivating();
             if (backgroundRenderAccounts.Add(accountId))
                 Log.I("MusePMO",
                     $"background-render on id={accountId} userCurrent={viewState.AccountId?.ToString() ?? "none"} windowState={WindowState} active={IsActive}");
             RefreshVisibleState();
+            // 窗口最小化/隐藏/后台时布局尺寸可能为 0：给后台 WebView 显式尺寸，
+            // 只影响下层渲染，不动窗口状态、不抢前台（用户在微信回复也不能被打断）。
+            if (sessions.Snapshot().TryGetValue(accountId, out var sized) && !sized.IsDisposed
+                && (sized.Control.ActualWidth <= 0 || sized.Control.ActualHeight <= 0))
+            {
+                sized.Control.Width = Math.Max(WebContainer.ActualWidth, 1280);
+                sized.Control.Height = Math.Max(WebContainer.ActualHeight, 800);
+                Log.I("MusePMO", $"background-render explicit-size id={accountId}");
+            }
             for (var i = 0; i < 80; i++)
             {
                 if (closing) return false;
@@ -270,34 +281,6 @@ public partial class MainWindow : IWorkerHosts
         {
             Log.I("MusePMO", $"background-render failed id={accountId} type={ex.GetType().Name}");
             return false;
-        }
-    }
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
-        int x, int y, int cx, int cy, uint uFlags);
-
-    /// <summary>窗口最小化/隐藏时无激活恢复并沉底：不抢焦点、不盖用户当前窗口，
-    /// 只给后台 WebView 真实布局尺寸。窗口已可见（无论是否前台）什么都不做。</summary>
-    private void RestoreWindowWithoutActivating()
-    {
-        if (IsVisible && WindowState != WindowState.Minimized) return;
-        try
-        {
-            var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd == IntPtr.Zero) return;
-            const int SW_SHOWNOACTIVATE = 4;
-            const uint SWP_NOMOVE = 0x0002, SWP_NOSIZE = 0x0001, SWP_NOACTIVATE = 0x0010;
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            SetWindowPos(hwnd, new IntPtr(1) /* HWND_BOTTOM */, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            Log.I("MusePMO", "window restored no-activate (background dispatch)");
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
-        {
-            Log.I("MusePMO", $"window restore-noactivate failed type={ex.GetType().Name}");
         }
     }
 
