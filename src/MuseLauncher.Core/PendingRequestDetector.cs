@@ -260,8 +260,8 @@ public static class PendingRequestDetector
   function isVisible(el) {
     if (!el || !el.isConnected || !el.getClientRects) return false;
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
-    var r = el.getBoundingClientRect();
-    if (!r || r.width <= 0 || r.height <= 0) return false;
+    // 不查尺寸：账号窗口未选中/页面后台时 rect 全为 0，查尺寸会让审批检测恒空、
+    // 自动点审批永远不触发。真隐藏由下面祖先链 display/visibility/hidden 判定。
     var node = el;
     while (node && node.nodeType === 1) {
       var cs = null;
