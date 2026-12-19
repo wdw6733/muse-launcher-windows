@@ -86,11 +86,21 @@ public static class ComposerScript
       norm(el.textContent)].filter(function (v) { return !!v; }).join(' ');
   }
   var RE_STOP = /(停止|中断|stop|cancel\s*generation|abort)/i;
+  // 样式上未被隐藏（不看尺寸）：窗口未选中/页面后台时 rect 全为 0，
+  // isVisible 恒假，但 display/visibility 仍能区分「真隐藏」与「未渲染」。
+  function styleShown(el) {
+    var cs = null;
+    try { cs = window.getComputedStyle(el); } catch (e) { cs = null; }
+    if (!cs) return true;
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+  }
   function hasStopButton() {
     var btns = document.querySelectorAll('button,[role="button"],[data-testid*="stop"]');
-    for (var i = 0; i < btns.length; i++) {
-      if (!isVisible(btns[i])) continue;
-      if (RE_STOP.test(labelOf(btns[i]))) return true;
+    for (var pass = 0; pass < 2; pass++) {
+      for (var i = 0; i < btns.length; i++) {
+        if (pass === 0 ? !isVisible(btns[i]) : !styleShown(btns[i])) continue;
+        if (RE_STOP.test(labelOf(btns[i]))) return true;
+      }
     }
     return false;
   }
@@ -136,6 +146,7 @@ public static class ComposerScript
     findComposer: findComposer,
     text: text,
     isVisible: isVisible,
+    styleShown: styleShown,
     hasStopButton: hasStopButton,
     approvalVisible: approvalVisible,
     lastAssistant: lastAssistant,
@@ -232,28 +243,76 @@ public static class ComposerScript
       }
     }
     var RE_SEND = /(发送|提交|发出|send|submit)/i;
+    var RE_NOT_SEND = /(停止|中断|stop|取消|cancel|附件|attach|上传|upload|语音|voice|mic)/i;
+    function sendLabel(b) {
+      return [b.getAttribute('aria-label'), b.getAttribute('title'),
+        b.getAttribute('data-testid'), (b.textContent || '').trim()].filter(function (v) { return !!v; }).join(' ');
+    }
+    function btnDisabled(b) {
+      return !!b.disabled || /true/i.test(b.getAttribute('aria-disabled') || '');
+    }
+    // 两遍找发送按钮：第一遍可见（前台常规路径），第二遍忽略尺寸只看样式未隐藏。
+    // v1.3.5 根源：窗口未打开/页面后台时 rect 全为 0，第一遍恒找不到按钮，
+    // 退化为合成 Enter 事件（isTrusted=false），React 输入框不认，inject-not-submitted。
     function findSendButton() {
       var composer = core.findComposer();
       if (!composer) return null;
-      var scope = composer;
-      for (var d = 0; d < 6 && scope && scope.parentElement; d++) {
-        scope = scope.parentElement;
-        var btns = scope.querySelectorAll('button,[role="button"],input[type="submit"]');
-        for (var i = 0; i < btns.length; i++) {
-          var b = btns[i];
-          if (!core.isVisible(b)) continue;
-          var label = [b.getAttribute('aria-label'), b.getAttribute('title'),
-            b.getAttribute('data-testid'), (b.textContent || '').trim()].filter(function (v) { return !!v; }).join(' ');
-          if (RE_SEND.test(label) && !/disabled/i.test(b.getAttribute('aria-disabled') || '')) return b;
+      for (var pass = 0; pass < 2; pass++) {
+        var scope = composer;
+        for (var d = 0; d < 6 && scope && scope.parentElement; d++) {
+          scope = scope.parentElement;
+          var btns = scope.querySelectorAll('button,[role="button"],input[type="submit"]');
+          for (var i = 0; i < btns.length; i++) {
+            var b = btns[i];
+            if (pass === 0 ? !core.isVisible(b) : !core.styleShown(b)) continue;
+            var label = sendLabel(b);
+            if (RE_SEND.test(label) && !RE_NOT_SEND.test(label) && !btnDisabled(b)) return b;
+          }
         }
       }
       return null;
     }
+    function clickButton(b) {
+      try { b.focus(); } catch (e) {}
+      var types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup'];
+      for (var i = 0; i < types.length; i++) {
+        try {
+          b.dispatchEvent(new MouseEvent(types[i], { bubbles: true, cancelable: true, view: window }));
+        } catch (e) {}
+      }
+      try { b.click(); return true; } catch (e) { return false; }
+    }
     function pressEnter(el) {
+      try { el.focus(); } catch (e) {}
       var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
       try { el.dispatchEvent(new KeyboardEvent('keydown', opts)); } catch (e) {}
+      try {
+        el.dispatchEvent(new InputEvent('beforeinput',
+          { bubbles: true, cancelable: true, inputType: 'insertParagraph', data: null }));
+      } catch (e) {}
       try { el.dispatchEvent(new KeyboardEvent('keypress', opts)); } catch (e) {}
       try { el.dispatchEvent(new KeyboardEvent('keyup', opts)); } catch (e) {}
+    }
+    function submitForm(el) {
+      var form = el.closest ? el.closest('form') : null;
+      if (!form) return false;
+      try {
+        if (form.requestSubmit) { form.requestSubmit(); return true; }
+      } catch (e) {}
+      try { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return true; }
+      catch (e) { return false; }
+    }
+    function isSubmitted(el) {
+      return core.text(el).trim().length === 0 || core.hasStopButton();
+    }
+    async function waitSubmitted(el, ms) {
+      var waited = 0;
+      while (waited < ms) {
+        if (isSubmitted(el)) return true;
+        await sleep(200);
+        waited += 200;
+      }
+      return isSubmitted(el);
     }
     var composer = core.findComposer();
     if (!composer) { window.__pmoInjectResult = JSON.stringify({ ok: false, reason: 'composer-not-found' }); return; }
@@ -264,21 +323,49 @@ public static class ComposerScript
     await sleep(150);
     var written = core.text(composer).length;
     if (written < 8) { window.__pmoInjectResult = JSON.stringify({ ok: false, reason: 'write-failed', written: written }); return; }
-    var viaButton = false;
+    // 多重提交兜底，每步后轮询确认（输入框清空或出现停止按钮）再决定是否下一步。
+    // 顺序：发送按钮完整点击序列 → 表单 submit → Enter/beforeinput → 按钮重试。
+    var submitVia = '';
+    var attempts = [];
     var btn = findSendButton();
-    if (btn) { try { btn.click(); viaButton = true; } catch (e) { viaButton = false; } }
-    if (!viaButton) pressEnter(composer);
-    await sleep(900);
+    if (btn) {
+      attempts.push('button');
+      if (clickButton(btn) && await waitSubmitted(composer, 1500)) submitVia = 'button';
+    }
+    if (!submitVia && submitForm(composer)) {
+      attempts.push('form');
+      if (await waitSubmitted(composer, 1200)) submitVia = 'form';
+    }
+    if (!submitVia) {
+      attempts.push('enter');
+      pressEnter(composer);
+      if (await waitSubmitted(composer, 1200)) submitVia = 'enter';
+    }
+    if (!submitVia) {
+      // 按钮可能因 React 状态未同步而迟迟才启用：补发 input 事件后重找再点。
+      try {
+        composer.dispatchEvent(new InputEvent('input',
+          { bubbles: true, cancelable: true, data: null, inputType: 'insertText' }));
+      } catch (e) { fire(composer, 'input'); }
+      await sleep(400);
+      btn = findSendButton();
+      if (btn) {
+        attempts.push('button-retry');
+        if (clickButton(btn) && await waitSubmitted(composer, 1500)) submitVia = 'button-retry';
+      }
+    }
     var left = core.text(composer).trim().length;
     var busy = core.hasStopButton();
     window.__pmoInjectResult = JSON.stringify({
       ok: true,
       reason: '',
       written: written,
-      viaButton: viaButton,
+      viaButton: submitVia.indexOf('button') === 0,
+      submitVia: submitVia,
+      attempts: attempts.join(','),
       composerLeft: left,
       busy: busy,
-      submitted: left === 0 || busy
+      submitted: !!submitVia || left === 0 || busy
     });
     } catch (e) {
       window.__pmoInjectResult = JSON.stringify({ ok: false, reason: 'js-error:' + (e && e.message ? e.message : String(e)) });
@@ -378,7 +465,8 @@ public static class ComposerScript
         catch (JsonException) { return false; }
     }
 
-    public sealed record InjectResult(bool Ok, string Reason, bool Submitted, bool ViaButton, int Written, int ComposerLeft);
+    public sealed record InjectResult(bool Ok, string Reason, bool Submitted, bool ViaButton, int Written, int ComposerLeft,
+        string SubmitVia = "", string Attempts = "");
 
     public static bool TryParseInjectResult(string? rawScriptResult, out InjectResult result)
     {
@@ -403,7 +491,9 @@ public static class ComposerScript
                 Submitted: ReadBool(root, "submitted"),
                 ViaButton: ReadBool(root, "viaButton"),
                 Written: ReadInt(root, "written"),
-                ComposerLeft: ReadInt(root, "composerLeft"));
+                ComposerLeft: ReadInt(root, "composerLeft"),
+                SubmitVia: ReadString(root, "submitVia"),
+                Attempts: ReadString(root, "attempts"));
             return true;
         }
         catch (JsonException) { return false; }
