@@ -419,6 +419,23 @@ public class ComposerScriptTest
         Assert.True(result.ViaButton);
         Assert.Equal(120, result.Written);
     }
+
+    [Fact]
+    public void ParseInjectResult_EmptyObject_ReportsUnparsable()
+    {
+        // WebView2 对 Promise 脚本返回 "{}"，不能再解析成空 reason 的失败。
+        Assert.True(ComposerScript.TryParseInjectResult("{}", out var result));
+        Assert.False(result.Ok);
+        Assert.StartsWith("unparsable:", result.Reason);
+    }
+
+    [Fact]
+    public void InjectScript_StoresResultForPolling()
+    {
+        var script = ComposerScript.BuildInjectScript("hi");
+        Assert.Contains("window.__pmoInjectResult", script);
+        Assert.Contains("__pmoInjectResult", ComposerScript.BuildInjectPollScript());
+    }
 }
 
 public class HttpMicroServerTest
