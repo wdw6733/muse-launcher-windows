@@ -213,11 +213,65 @@ public partial class MainWindow : IWorkerHosts
         }
     }
 
+    /// <summary>
+    /// 派单前把目标账号窗口切到前台激活（v1.3.7 定版）。
+    /// 真机实证：账号窗口未打开/页面不可见时，输入框能写进文本，
+    /// 但发送按钮恒找不到、合成 Enter 事件 React 不认，inject-not-submitted。
+    /// 不可见页面注入发送这条路走不通，不再加选择器兜底；
+    /// 改为先 SwitchTo 目标账号让页面真实可见，再注入（via=button 已实证成功）。
+    /// 执行期间保持该账号在前台，结果回收与审批自动点都在可见页面进行；
+    /// 任务完成后不自动切回，避免执行中途页面变不可见导致审批/回收漏检。
+    /// </summary>
+    private async Task<bool> ActivateWorkerWindowAsync(long accountId, CancellationToken token)
+    {
+        if (closing || sessions == null) return false;
+        try
+        {
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            if (!IsVisible) Show();
+            Activate();
+            if (viewState.AccountId != accountId || !viewState.CanShowWebView)
+            {
+                Log.I("MusePMO", $"activate-window id={accountId} from={viewState.AccountId?.ToString() ?? "none"}");
+                await SwitchTo(accountId, animate: false);
+            }
+            // 等页面真正可见：当前账号一致、WebView 可显示、控件 Visibility=Visible。
+            for (var i = 0; i < 80; i++)
+            {
+                if (closing) return false;
+                if (sessions.Snapshot().TryGetValue(accountId, out var host)
+                    && !host.IsDisposed
+                    && sessions.IsCurrent(accountId, host)
+                    && viewState.AccountId == accountId
+                    && viewState.CanShowWebView
+                    && host.Control.Visibility == Visibility.Visible)
+                {
+                    if (host.IsSuspended) host.ResumeIfSuspended();
+                    host.TouchActivity();
+                    return true;
+                }
+                await Task.Delay(250, token);
+            }
+            Log.I("MusePMO",
+                $"activate-window timeout id={accountId} current={viewState.AccountId?.ToString() ?? "none"} canShow={viewState.CanShowWebView} error={viewState.Error}");
+            return false;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            Log.I("MusePMO", $"activate-window failed id={accountId} type={ex.GetType().Name}");
+            return false;
+        }
+    }
+
     private async Task<bool> EnsureWorkerSessionCoreAsync(long accountId, CancellationToken token)
     {
         if (closing || sessions == null) return false;
         var account = store.FindById(accountId);
         if (account is not { Logged: true }) return false;
+
+        // 先激活目标账号窗口到前台（SwitchTo 会顺带建会话），页面可见后再确保聊天页。
+        if (!await ActivateWorkerWindowAsync(accountId, token)) return false;
 
         if (sessions.Snapshot().TryGetValue(accountId, out var existing) && !existing.IsDisposed)
         {
@@ -335,6 +389,10 @@ public partial class MainWindow : IWorkerHosts
         CancellationToken token)
     {
         if (closing || sessions == null) return null;
+        // 注入前再次确认目标账号在前台可见（用户可能在派单间隙切走了窗口，
+        // 或这是 inject-not-submitted 的重试）：不可见页面发送按钮找不到、合成 Enter 无效。
+        if (!await ActivateWorkerWindowAsync(accountId, token))
+            return new ComposerScript.InjectResult(false, "activate-failed", false, false, 0, 0);
         if (!sessions.Snapshot().TryGetValue(accountId, out var host)) return null;
         if (host.IsDisposed || host.Control.CoreWebView2 == null) return null;
         try
@@ -392,6 +450,10 @@ public partial class MainWindow : IWorkerHosts
         {
             var pending = await host.DetectPendingRequestsAsync();
             if (pending == null || pending.Count == 0) return 0;
+            // 有待审批时把该账号切回前台再点：可见页面点击才可靠，
+            // 也让用户能看到正在自动放行什么。激活失败仍尝试后台点击兜底。
+            if (viewState.AccountId != accountId)
+                await ActivateWorkerWindowAsync(accountId, CancellationToken.None);
             var clicked = 0;
             foreach (var request in pending)
             {
