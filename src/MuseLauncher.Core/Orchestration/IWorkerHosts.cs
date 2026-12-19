@@ -54,8 +54,12 @@ public interface IWorkerHosts
     /// <summary>中断该账号正在生成的回复。</summary>
     Task<bool> StopAsync(long accountId, CancellationToken token);
 
-    /// <summary>点掉页面上的审批弹窗（按 allow 语义选项），返回点击次数。</summary>
-    Task<int> ApprovePendingAsync(long accountId, int maxClicks, CancellationToken token);
+    /// <summary>点掉页面上的审批弹窗/选项卡：allow 语义优先；普通选项按任务意图选最符合项，
+    /// 不等用户点。红线问题宿主不点（返回 0），由引擎升级 blocked。返回点击次数。</summary>
+    Task<int> ApprovePendingAsync(long accountId, int maxClicks, string intent, CancellationToken token);
+
+    /// <summary>任务结束释放后台渲染（v1.3.8 不抢屏模式）；默认无操作。</summary>
+    Task ReleaseBackgroundAsync(long accountId) => Task.CompletedTask;
 
     /// <summary>读取页面待确认请求（问题 + 选项）；没有则返回 null。</summary>
     Task<PendingApprovalInfo?> GetPendingApprovalAsync(long accountId, CancellationToken token);
