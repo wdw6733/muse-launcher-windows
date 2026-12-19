@@ -1241,6 +1241,11 @@ public partial class MainWindow : Window
             // v1.3.8 不抢屏：编排任务账号在当前账号下层后台渲染（真实尺寸、被遮住），
             // 用户看到的页签不变，注入/审批/回收在下层页面照常工作。
             var background = backgroundRenderAccounts.Contains(entry.Key);
+            if (isCurrent && !double.IsNaN(entry.Value.Control.Width))
+            {
+                entry.Value.Control.Width = double.NaN;
+                entry.Value.Control.Height = double.NaN;
+            }
             entry.Value.SetVisible(!credentialTransferBusy && (isCurrent || background));
             Panel.SetZIndex(entry.Value.Control, isCurrent ? 10 : 0);
         }
