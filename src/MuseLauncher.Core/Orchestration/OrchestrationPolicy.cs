@@ -18,13 +18,17 @@ public sealed record ApprovalRequest(
     string? Capability = null,
     string? Detail = null);
 
+/// <summary>裁决结果 + 命中的规则（便于审计和排查「为什么被自动放行/升级」）。</summary>
+public readonly record struct ApprovalVerdict(ApprovalDecision Decision, int RuleIndex, string RuleAction, string RuleDecision);
+
 public sealed record ApprovalRule(
     string Action,
     string Decision,
     string? PathPrefix = null,
     string? CommandRegex = null,
     string? AccountPattern = null,
-    string? CapabilityPattern = null);
+    string? CapabilityPattern = null,
+    string? DetailRegex = null);
 
 /// <summary>
 /// 审批代理：把「每条都要人点」收敛成规则表裁决。命中 Allow 自动放行，命中 Deny 直接拒绝，
@@ -102,20 +106,25 @@ public sealed class OrchestrationPolicy
     public IEnumerable<string> RejectedCapabilities(IEnumerable<string> capabilities)
         => capabilities.Where(cap => !CapabilityAllowed(cap));
 
-    public ApprovalDecision Decide(ApprovalRequest request)
+    public ApprovalDecision Decide(ApprovalRequest request) => Evaluate(request).Decision;
+
+    /// <summary>首条命中规则生效；返回索引与动作，未命中返回 escalate/OOB。</summary>
+    public ApprovalVerdict Evaluate(ApprovalRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        foreach (var rule in rules)
+        for (var i = 0; i < rules.Count; i++)
         {
+            var rule = rules[i];
             if (!Matches(rule, request)) continue;
-            return rule.Decision.ToLowerInvariant() switch
+            var decision = rule.Decision.ToLowerInvariant() switch
             {
                 "allow" => ApprovalDecision.Allow,
                 "deny" => ApprovalDecision.Deny,
                 _ => ApprovalDecision.Escalate,
             };
+            return new ApprovalVerdict(decision, i, rule.Action, rule.Decision.ToLowerInvariant());
         }
-        return ApprovalDecision.Escalate;
+        return new ApprovalVerdict(ApprovalDecision.Escalate, -1, "", "");
     }
 
     private static bool Matches(ApprovalRule rule, ApprovalRequest request)
@@ -148,6 +157,18 @@ public sealed class OrchestrationPolicy
         {
             if (string.IsNullOrEmpty(request.Capability)) return false;
             if (!WildcardMatch(rule.CapabilityPattern, request.Capability)) return false;
+        }
+        if (!string.IsNullOrEmpty(rule.DetailRegex))
+        {
+            if (string.IsNullOrEmpty(request.Detail)) return false;
+            try
+            {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(request.Detail, rule.DetailRegex,
+                        System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(200)))
+                    return false;
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return false; }
+            catch (ArgumentException) { return false; }
         }
         return true;
     }
@@ -184,6 +205,7 @@ public sealed class OrchestrationPolicy
                 if (!string.IsNullOrEmpty(rule.CommandRegex)) writer.WriteString("command_regex", rule.CommandRegex);
                 if (!string.IsNullOrEmpty(rule.AccountPattern)) writer.WriteString("account", rule.AccountPattern);
                 if (!string.IsNullOrEmpty(rule.CapabilityPattern)) writer.WriteString("capability", rule.CapabilityPattern);
+                if (!string.IsNullOrEmpty(rule.DetailRegex)) writer.WriteString("detail_regex", rule.DetailRegex);
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
@@ -232,7 +254,7 @@ public sealed class OrchestrationPolicy
                     if (normalized is not ("allow" or "deny" or "escalate")) continue;
                     parsedRules.Add(new ApprovalRule(action.Trim(), normalized,
                         Text(item, "path_prefix"), Text(item, "command_regex"),
-                        Text(item, "account"), Text(item, "capability")));
+                        Text(item, "account"), Text(item, "capability"), Text(item, "detail_regex")));
                 }
             }
 

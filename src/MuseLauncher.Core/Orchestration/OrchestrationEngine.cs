@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text;
 
 namespace MuseLauncher.Core.Orchestration;
@@ -26,6 +27,21 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
     private readonly int maxConcurrentAccounts;
     private readonly int approvalMaxClicks;
     private readonly int tickIntervalMs;
+    private readonly Dictionary<long, AccountRuntime> accountRuntime = new();
+    private readonly object runtimeGate = new();
+
+    /// <summary>同一账号 60 秒内最多派发次数（防止把单个账号打到限流）。</summary>
+    public const int MaxDispatchesPerMinute = 6;
+    public const long BaseCooldownMs = 30_000;
+    public const long MaxCooldownMs = 15 * 60_000;
+    /// <summary>同一任务自动点审批的上限；超过就升级，避免死循环点击。</summary>
+    public const int MaxApprovalClicks = 6;
+    public const int CharsPerToken = 4;
+
+    private static readonly JsonSerializerOptions ApprovalJson = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
     private CancellationTokenSource? lifetime;
     private Task? loop;
     private HttpMicroServer? server;
@@ -48,6 +64,7 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
     }
 
     public OrchestrationLedger Ledger { get; }
+    public OrchestrationStats Stats { get; } = new();
     public OrchestrationPolicy Policy { get; private set; }
     public int Port => server?.Port ?? 0;
     public string Token => token;
@@ -174,12 +191,14 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                     continue;
                 }
 
-                var target = PickAccount(accounts, busyAccounts, envelope.To);
+                var target = PickAccount(accounts, busyAccounts, envelope.To, id => !IsThrottled(id, now));
                 if (target == null) break;
 
                 if (!Ledger.TryClaim(record.TaskId, target.Id, now, out var claimed) || claimed == null) continue;
                 busyAccounts.Add(target.Id);
                 slots--;
+                MarkDispatched(target.Id, now);
+                Stats.RecordDispatch();
                 await LaunchAsync(claimed, target, token);
             }
         }
@@ -197,6 +216,8 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
             if (!await hosts.EnsureSessionAsync(target.Id, token))
             {
                 Ledger.MarkFailed(taskId, "session-unavailable", NowMs());
+                OnAccountFailure(target.Id);
+                Stats.RecordFailed();
                 return;
             }
             var before = await hosts.SnapshotAsync(target.Id, token);
@@ -205,6 +226,8 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
             if (injected == null || !injected.Ok)
             {
                 Ledger.MarkFailed(taskId, "inject:" + (injected?.Reason ?? "null"), NowMs());
+                OnAccountFailure(target.Id);
+                Stats.RecordFailed();
                 return;
             }
             if (!injected.Submitted)
@@ -215,6 +238,8 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                 if (retry == null || !retry.Ok || !retry.Submitted)
                 {
                     Ledger.MarkFailed(taskId, "inject-not-submitted", NowMs());
+                    OnAccountFailure(target.Id);
+                    Stats.RecordFailed();
                     return;
                 }
             }
@@ -237,6 +262,8 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
         catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
         {
             Ledger.MarkFailed(taskId, "launch-error:" + ex.GetType().Name, NowMs());
+            OnAccountFailure(target.Id);
+            Stats.RecordFailed();
         }
     }
 
@@ -284,27 +311,91 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                 }
                 run.Misses = 0;
 
+                // ---- L4 预算：按回复长度估算 tokens，按快照次数估算 calls ----
+                var textLength = (page.AssistantText ?? "").Length;
+                if (textLength > run.LastTextLength)
+                {
+                    run.ApproxTokens += (textLength - run.LastTextLength) / CharsPerToken;
+                    run.LastTextLength = textLength;
+                }
+                run.Polls++;
+                if (record.Envelope.Budget.MaxTokens > 0 && run.ApproxTokens > record.Envelope.Budget.MaxTokens)
+                {
+                    await SafeStopAsync(run.AccountId, token);
+                    Ledger.MarkFailed(run.TaskId, "token-budget:" + run.ApproxTokens, now);
+                    Stats.RecordTokenStop();
+                    Stats.RecordFailed();
+                    OnAccountSuccess(run.AccountId);
+                    RemoveRun(run);
+                    continue;
+                }
+                var callLimit = (long)record.Envelope.Budget.MaxCalls
+                    * Math.Max(1, record.Envelope.Budget.MaxSeconds / 60);
+                if (callLimit > 0 && run.Polls > callLimit)
+                {
+                    await SafeStopAsync(run.AccountId, token);
+                    Ledger.MarkFailed(run.TaskId, "call-budget:" + run.Polls, now);
+                    Stats.RecordTokenStop();
+                    Stats.RecordFailed();
+                    OnAccountSuccess(run.AccountId);
+                    RemoveRun(run);
+                    continue;
+                }
+
+                // ---- L5 审批代理：把页面弹窗的问题与选项喂给规则引擎再裁决 ----
                 if (page.ApprovalVisible && now - run.LastApprovalAtMs > 3000)
                 {
                     run.LastApprovalAtMs = now;
-                    var decision = Policy.Decide(new ApprovalRequest("approval.click",
-                        Account: "acct-" + run.AccountId, Capability: "chat.send",
-                        Detail: page.Title));
-                    if (decision == ApprovalDecision.Allow)
+                    var approvalInfo = await hosts.GetPendingApprovalAsync(run.AccountId, token);
+                    var detail = approvalInfo?.Detail ?? ("page=" + Clip(page.Title, 120));
+                    var verdict = Policy.Evaluate(new ApprovalRequest("approval.click",
+                        Account: "acct-" + run.AccountId,
+                        Capability: "chat.send",
+                        Detail: detail));
+                    Stats.RecordVerdict(verdict);
+                    LogLine($"approval verdict={verdict.Decision} rule=#{verdict.RuleIndex} " +
+                            $"task={run.TaskId} account={run.AccountId}");
+
+                    switch (verdict.Decision)
                     {
-                        var clicked = await hosts.ApprovePendingAsync(run.AccountId, approvalMaxClicks, token);
-                        LogLine($"approval auto task={run.TaskId} account={run.AccountId} clicked={clicked}");
-                        continue;
+                        case ApprovalDecision.Allow:
+                        {
+                            if (run.ApprovalClicks >= MaxApprovalClicks)
+                            {
+                                Ledger.MarkBlocked(run.TaskId, "approval-unresolved", now,
+                                    approvalInfo == null ? null : JsonSerializer.Serialize(approvalInfo.ToDto(), ApprovalJson));
+                                Stats.RecordApprovalEscalated();
+                                OnAccountSuccess(run.AccountId);
+                                RemoveRun(run);
+                                break;
+                            }
+                            var clicked = await hosts.ApprovePendingAsync(run.AccountId, approvalMaxClicks, token);
+                            run.ApprovalClicks += Math.Max(clicked, 1);
+                            Stats.RecordApprovalClicks(clicked);
+                            if (clicked > 0) Stats.RecordApprovalAuto();
+                            break;
+                        }
+                        case ApprovalDecision.Deny:
+                        {
+                            await SafeStopAsync(run.AccountId, token);
+                            Ledger.MarkFailed(run.TaskId, "approval-denied:rule#" + verdict.RuleIndex, now);
+                            Stats.RecordApprovalDenied();
+                            Stats.RecordFailed();
+                            OnAccountSuccess(run.AccountId);
+                            RemoveRun(run);
+                            break;
+                        }
+                        default:
+                        {
+                            var question = approvalInfo?.Question ?? page.Title;
+                            Ledger.MarkBlocked(run.TaskId, "approval-required:" + Clip(question, 120), now,
+                                approvalInfo == null ? null : JsonSerializer.Serialize(approvalInfo.ToDto(), ApprovalJson));
+                            Stats.RecordApprovalEscalated();
+                            OnAccountSuccess(run.AccountId);
+                            RemoveRun(run);
+                            break;
+                        }
                     }
-                    if (decision == ApprovalDecision.Deny)
-                    {
-                        await SafeStopAsync(run.AccountId, token);
-                        Ledger.MarkFailed(run.TaskId, "approval-denied", now);
-                        RemoveRun(run);
-                        continue;
-                    }
-                    Ledger.MarkBlocked(run.TaskId, "approval-required:" + Clip(page.Title, 80), now);
-                    RemoveRun(run);
                     continue;
                 }
 
@@ -323,21 +414,28 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                 {
                     case DirectiveOutcome.Result when parsed.Ok:
                         Ledger.MarkDone(run.TaskId, string.IsNullOrEmpty(parsed.Summary) ? parsed.Body : parsed.Summary, now);
+                        Stats.RecordCompleted();
+                        OnAccountSuccess(run.AccountId);
                         RemoveRun(run);
                         break;
                     case DirectiveOutcome.Result:
                         Ledger.MarkFailed(run.TaskId, "result-not-ok:" + Clip(parsed.Body, 300), now);
+                        Stats.RecordFailed();
+                        OnAccountFailure(run.AccountId);
                         RemoveRun(run);
                         break;
                     case DirectiveOutcome.Blocked:
-                        Ledger.MarkBlocked(run.TaskId, "agent-blocked:" + Clip(parsed.Summary, 200), now);
+                        Ledger.MarkBlocked(run.TaskId, "agent-blocked:" + Clip(parsed.Summary, 200), now, parsed.Body);
+                        Stats.RecordBlocked("agent-blocked");
+                        OnAccountSuccess(run.AccountId);
                         RemoveRun(run);
                         break;
                     default:
-                        // 没有结构化块：等到「空闲且已过静默窗」就按纯文本结果收，避免任务悬着。
                         if (!page.Busy && now - run.StartedAtMs > 8000)
                         {
                             Ledger.MarkDone(run.TaskId, Clip(parsed.Body, 6000), now);
+                            Stats.RecordCompleted();
+                            OnAccountSuccess(run.AccountId);
                             RemoveRun(run);
                         }
                         break;
@@ -372,8 +470,11 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
     }
 
     private static WorkerAccountInfo? PickAccount(IReadOnlyList<WorkerAccountInfo> accounts,
-        HashSet<long> busy, string? preferred)
+        HashSet<long> busy, string? preferred, Func<long, bool>? available = null)
     {
+        bool Usable(WorkerAccountInfo account)
+            => account.LoggedIn && !busy.Contains(account.Id) && (available?.Invoke(account.Id) ?? true);
+
         if (!string.IsNullOrWhiteSpace(preferred))
         {
             var wanted = preferred.Trim();
@@ -381,13 +482,88 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
             var match = accounts.FirstOrDefault(a =>
                 (byId != null && a.Id == byId)
                 || string.Equals(a.Name, wanted, StringComparison.OrdinalIgnoreCase));
-            if (match != null && match.LoggedIn && !busy.Contains(match.Id)) return match;
+            if (match != null && Usable(match)) return match;
         }
         return accounts
-            .Where(a => a.LoggedIn && !busy.Contains(a.Id))
+            .Where(Usable)
             .OrderByDescending(a => a.SessionAlive)
             .ThenBy(a => a.Id)
             .FirstOrDefault();
+    }
+
+    // ===== 账号节流：60 秒窗口 + 失败指数冷却 =====
+
+    private bool IsThrottled(long accountId, long now)
+    {
+        lock (runtimeGate)
+        {
+            if (!accountRuntime.TryGetValue(accountId, out var runtime)) return false;
+            if (runtime.CooldownUntilMs > now) return true;
+            PruneDispatches(runtime, now);
+            return runtime.RecentDispatches.Count >= MaxDispatchesPerMinute;
+        }
+    }
+
+    private static void PruneDispatches(AccountRuntime runtime, long now)
+    {
+        while (runtime.RecentDispatches.Count > 0 && now - runtime.RecentDispatches.Peek() > 60_000)
+            runtime.RecentDispatches.Dequeue();
+    }
+
+    private void MarkDispatched(long accountId, long now)
+    {
+        lock (runtimeGate)
+        {
+            if (!accountRuntime.TryGetValue(accountId, out var runtime))
+                accountRuntime[accountId] = runtime = new AccountRuntime();
+            PruneDispatches(runtime, now);
+            runtime.RecentDispatches.Enqueue(now);
+        }
+    }
+
+    private void OnAccountSuccess(long accountId)
+    {
+        lock (runtimeGate)
+        {
+            if (!accountRuntime.TryGetValue(accountId, out var runtime)) return;
+            runtime.ConsecutiveFailures = 0;
+            runtime.CooldownUntilMs = 0;
+        }
+    }
+
+    /// <summary>连续失败 → 指数退避冷却（30s、60s、2min… 上限 15min），期间不再派单给该账号。</summary>
+    private void OnAccountFailure(long accountId)
+    {
+        long cooldown;
+        lock (runtimeGate)
+        {
+            if (!accountRuntime.TryGetValue(accountId, out var runtime))
+                accountRuntime[accountId] = runtime = new AccountRuntime();
+            runtime.ConsecutiveFailures = Math.Min(runtime.ConsecutiveFailures + 1, 10);
+            cooldown = Math.Min(BaseCooldownMs * (1L << (runtime.ConsecutiveFailures - 1)), MaxCooldownMs);
+            runtime.CooldownUntilMs = NowMs() + cooldown;
+        }
+        LogLine($"account-cooldown account={accountId} ms={cooldown}");
+        RaiseStateChanged();
+    }
+
+    /// <summary>当前处于冷却的账号（给 /v1/health 观测用）。</summary>
+    public IReadOnlyDictionary<long, long> CoolingAccounts()
+    {
+        var now = NowMs();
+        lock (runtimeGate)
+        {
+            return accountRuntime
+                .Where(p => p.Value.CooldownUntilMs > now)
+                .ToDictionary(p => p.Key, p => p.Value.CooldownUntilMs);
+        }
+    }
+
+    private sealed class AccountRuntime
+    {
+        public readonly Queue<long> RecentDispatches = new();
+        public int ConsecutiveFailures;
+        public long CooldownUntilMs;
     }
 
     private static long? ParseAccountHint(string hint)
@@ -429,6 +605,10 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
         public int Misses { get; set; }
         public int InjectAttempts { get; set; }
         public long LastApprovalAtMs { get; set; }
+        public long ApproxTokens { get; set; }
+        public int LastTextLength { get; set; }
+        public int ApprovalClicks { get; set; }
+        public int Polls { get; set; }
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();

@@ -51,8 +51,15 @@ public sealed partial class OrchestrationEngine
             case "tasks" when segments.Length == 3 && method == "GET":
                 return BuildTaskDetail(segments[2]);
 
+            case "tasks" when segments.Length == 3 && method == "POST"
+                                 && string.Equals(segments[2], "approve-all", StringComparison.OrdinalIgnoreCase):
+                return BatchDecision(request);
+
             case "tasks" when segments.Length == 4 && method == "POST":
                 return await TaskActionAsync(segments[2], segments[3].ToLowerInvariant(), request, token);
+
+            case "stats" when method == "GET":
+                return Json(200, Stats.Snapshot());
 
             case "policy" when method == "GET":
                 return new HttpMicroResponse(200, "application/json; charset=utf-8", Policy.ToJson());
@@ -127,6 +134,8 @@ public sealed partial class OrchestrationEngine
                 ["active_in_memory"] = active,
             },
             ["accounts"] = hosts.ListAccounts().Select(AccountDto).ToArray(),
+            ["cooling_accounts"] = CoolingAccounts()
+                .ToDictionary(p => p.Key.ToString(), p => p.Value - NowMs()),
         };
     }
 
@@ -182,6 +191,9 @@ public sealed partial class OrchestrationEngine
         ["finished_at"] = record.FinishedAtMs,
         ["error"] = record.Error,
         ["blocked"] = record.BlockedReason,
+        ["approval"] = string.IsNullOrWhiteSpace(record.ApprovalDetail)
+            ? null
+            : SafeElement(record.ApprovalDetail),
         ["result"] = record.Result,
         ["envelope"] = JsonSerializer.Deserialize<JsonElement>(TaskEnvelopeCodec.Write(record.Envelope)),
     };
@@ -316,6 +328,57 @@ public sealed partial class OrchestrationEngine
             ["page_busy"] = before?.Busy ?? false,
             ["page_url"] = before?.Url ?? "",
         });
+    }
+
+    /// <summary>对当前升级队列批量裁决：一次 allow/deny 处理所有 blocked（或指定状态）任务。</summary>
+    private HttpMicroResponse BatchDecision(HttpMicroRequest request)
+    {
+        var payload = SafeParse(request.Body);
+        var decision = payload.TryGetValue("decision", out var value) ? value.Trim().ToLowerInvariant() : "allow";
+        var stateText = payload.TryGetValue("state", out var stateValue) ? stateValue.Trim() : "blocked";
+        var allow = decision != "deny";
+        var limit = payload.TryGetValue("limit", out var limitValue)
+            && int.TryParse(limitValue, out var parsed) ? Math.Clamp(parsed, 1, 200) : 50;
+
+        var targets = Ledger.Snapshot()
+            .Where(r => string.Equals(r.State.ToString(), stateText, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(r => r.UpdatedAtMs)
+            .Take(limit)
+            .ToArray();
+
+        var now = NowMs();
+        var handled = new List<string>();
+        var skipped = new List<string>();
+        foreach (var record in targets)
+        {
+            if (allow)
+            {
+                if (record.Attempts >= 5) { skipped.Add(record.TaskId); continue; }
+                Ledger.Requeue(record.TaskId, now);
+            }
+            else
+            {
+                Ledger.Reject(record.TaskId, "rejected-by-pmo-batch", now);
+                Stats.RecordRejected();
+            }
+            handled.Add(record.TaskId);
+        }
+        LogLine($"batch {(allow ? "approve" : "reject")} state={stateText} handled={handled.Count} skipped={skipped.Count}");
+        return Json(200, new Dictionary<string, object?>
+        {
+            ["decision"] = allow ? "allow" : "deny",
+            ["state"] = stateText,
+            ["handled"] = handled.Count,
+            ["skipped"] = skipped.Count,
+            ["task_ids"] = handled.ToArray(),
+        });
+    }
+
+    private static JsonElement? SafeElement(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<JsonElement>(json); }
+        catch (JsonException) { return null; }
     }
 
     private static Dictionary<string, string> SafeParse(string? body)

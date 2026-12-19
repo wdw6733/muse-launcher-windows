@@ -29,6 +29,9 @@ public sealed class TaskRecord
     public string? Error { get; set; }
     public string? BlockedReason { get; set; }
 
+    /// <summary>阻塞时的页面审批详情（问题 + 选项 JSON），供 PMO 裁决时读。</summary>
+    public string? ApprovalDetail { get; set; }
+
     public string TaskId => Envelope.TaskId;
     public bool IsTerminal => State is OrchestrationTaskState.Done or OrchestrationTaskState.Failed
         or OrchestrationTaskState.Cancelled or OrchestrationTaskState.Rejected;
@@ -150,8 +153,12 @@ public sealed class OrchestrationLedger
         return true;
     }
 
-    public bool MarkBlocked(string taskId, string reason, long nowMs)
-        => Transition(taskId, OrchestrationTaskState.Blocked, nowMs, r => r.BlockedReason = Truncate(reason, 500));
+    public bool MarkBlocked(string taskId, string reason, long nowMs, string? approvalDetail = null)
+        => Transition(taskId, OrchestrationTaskState.Blocked, nowMs, r =>
+        {
+            r.BlockedReason = Truncate(reason, 500);
+            r.ApprovalDetail = Truncate(approvalDetail, 4000);
+        });
 
     public bool MarkDone(string taskId, string? result, long nowMs)
         => Transition(taskId, OrchestrationTaskState.Done, nowMs, r =>
@@ -179,7 +186,11 @@ public sealed class OrchestrationLedger
 
     /// <summary>重新入队（审批通过后继续、或失败重试）。仅对 Blocked / Failed 生效。</summary>
     public bool Requeue(string taskId, long nowMs)
-        => Transition(taskId, OrchestrationTaskState.Queued, nowMs, r => r.BlockedReason = null);
+        => Transition(taskId, OrchestrationTaskState.Queued, nowMs, r =>
+        {
+            r.BlockedReason = null;
+            r.ApprovalDetail = null;
+        });
 
     /// <summary>进程重启后把中断的 Running / Blocked 任务放回队列；次数超限判失败。</summary>
     public int RecoverInterrupted(long nowMs, int maxAttempts = 3)
@@ -296,6 +307,7 @@ public sealed class OrchestrationLedger
             writer.WriteNumber("attempts", record.Attempts);
             writer.WriteString("error", record.Error);
             writer.WriteString("blocked", record.BlockedReason);
+            writer.WriteString("approval", record.ApprovalDetail);
             writer.WriteString("result", record.Result);
             writer.WriteStartObject("envelope");
             using (var doc = JsonDocument.Parse(TaskEnvelopeCodec.Write(record.Envelope)))
@@ -345,6 +357,7 @@ public sealed class OrchestrationLedger
                         ? accountNode.GetInt64() : null,
                     Error = ReadString(root, "error"),
                     BlockedReason = ReadString(root, "blocked"),
+                    ApprovalDetail = ReadString(root, "approval"),
                     Result = ReadString(root, "result"),
                 };
                 if (record.CreatedAtMs == 0) record.CreatedAtMs = record.UpdatedAtMs;

@@ -1,5 +1,29 @@
 namespace MuseLauncher.Core.Orchestration;
 
+/// <summary>页面上一个待确认请求的选项。</summary>
+public sealed record PendingApprovalOption(string Id, string Text);
+
+/// <summary>
+/// 页面上的待确认请求快照。Detail 把问题与选项拼成一段文本，
+/// 供规则引擎按 detail_regex 裁决「这一条该自动放行还是升级」。
+/// </summary>
+public sealed record PendingApprovalInfo(string RequestId, string Question, IReadOnlyList<PendingApprovalOption> Options)
+{
+    public string Detail
+    {
+        get
+        {
+            var head = Question ?? "";
+            if (Options.Count == 0) return head;
+            return head + "\n" + string.Join("\n", Options.Select(o => "- " + o.Text));
+        }
+    }
+
+    public ApiApprovalDto ToDto() => new(RequestId, Question, Options.Select(o => o.Text).ToArray());
+}
+
+public sealed record ApiApprovalDto(string RequestId, string Question, IReadOnlyList<string> Options);
+
 /// <summary>一个可用于派单的执行账号快照。</summary>
 public sealed record WorkerAccountInfo(
     long Id,
@@ -32,4 +56,7 @@ public interface IWorkerHosts
 
     /// <summary>点掉页面上的审批弹窗（按 allow 语义选项），返回点击次数。</summary>
     Task<int> ApprovePendingAsync(long accountId, int maxClicks, CancellationToken token);
+
+    /// <summary>读取页面待确认请求（问题 + 选项）；没有则返回 null。</summary>
+    Task<PendingApprovalInfo?> GetPendingApprovalAsync(long accountId, CancellationToken token);
 }

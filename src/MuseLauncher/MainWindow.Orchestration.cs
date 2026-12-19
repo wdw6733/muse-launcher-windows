@@ -180,6 +180,30 @@ public partial class MainWindow : IWorkerHosts
     public Task<int> ApprovePendingAsync(long accountId, int maxClicks, CancellationToken token)
         => Dispatcher.InvokeAsync(() => ApproveWorkerCoreAsync(accountId, maxClicks)).Task.Unwrap();
 
+    public Task<PendingApprovalInfo?> GetPendingApprovalAsync(long accountId, CancellationToken token)
+        => Dispatcher.InvokeAsync(() => PendingApprovalCoreAsync(accountId)).Task.Unwrap();
+
+    /// <summary>把页面待确认请求的「问题 + 选项」交给编排引擎，用于按内容裁决。</summary>
+    private async Task<PendingApprovalInfo?> PendingApprovalCoreAsync(long accountId)
+    {
+        if (closing || sessions == null) return null;
+        if (!sessions.Snapshot().TryGetValue(accountId, out var host)) return null;
+        if (host.IsDisposed) return null;
+        try
+        {
+            var pending = await host.DetectPendingRequestsAsync();
+            if (pending == null || pending.Count == 0) return null;
+            var first = pending[0];
+            return new PendingApprovalInfo(first.Id, first.Question,
+                first.Options.Select(o => new PendingApprovalOption(o.Id, o.Text)).ToArray());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+        {
+            Log.I("MusePMO", $"pending read failed id={accountId} type={ex.GetType().Name}");
+            return null;
+        }
+    }
+
     private async Task<bool> EnsureWorkerSessionCoreAsync(long accountId, CancellationToken token)
     {
         if (closing || sessions == null) return false;

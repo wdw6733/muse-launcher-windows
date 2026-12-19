@@ -125,7 +125,7 @@ queued ─────┼──> running ──┬──> done
 |---|---|---|
 | `queued` | 排队中 | — |
 | `running` | 已注入，等回复 | — |
-| `blocked` | 卡在需要人或审批 | `POST /v1/tasks/{id}/approve` / `retry` |
+| `blocked` | 卡在需要人或审批，`approval` 字段带弹窗问题与选项 | `POST /v1/tasks/{id}/approve` / `retry` / `approve-all` |
 | `done` | 有结构化结果 | — |
 | `failed` | 失败，带 error | `retry` 可重试（attempts < 5） |
 | `rejected` | 未执行就拒了 | — |
@@ -141,6 +141,16 @@ queued ─────┼──> running ──┬──> done
 | L2 策略引擎 | `policy.json` + `OrchestrationPolicy` | 命中 `allow` 就自动点、`deny` 直接停任务、其余升级 |
 | L3 升级队列 | `blocked` 状态 | PMO 批量裁决，一次 `approve` 顶很多次点击 |
 
+### 当前实现状态（v1.3.1）
+
+| 层 | 状态 | 说明 |
+|---|---|---|
+| L1 结构约束 | ✅ | `TaskEnvelopeCodec` 硬校验；工人侧是提示词约定（网页改不了 system prompt） |
+| L2 委托签名 | ✅ | HMAC-SHA256，跨语言逐字节一致 |
+| L3 能力白名单 | ✅ | 入队 403 + 派发前二次校验；能力是"声明级"，工具执行不在客户端 |
+| L4 预算与熔断 | ✅ | 时长硬超时、tokens 按回复长度估算（4 字符≈1 token）、calls 按快照次数（`MaxCalls × MaxSeconds/60`）、账号 60 秒限速 + 失败指数冷却（30s→15min） |
+| L5 审批代理 | ✅ | 弹窗**问题+选项**喂给规则引擎按 `detail_regex` 裁决；allow 自动点、deny 停任务、escalate 进 blocked 并落 `approval` 详情；同一任务点满 6 次仍弹窗 → `approval-unresolved` 升级 |
+
 `policy.json`（首次自动生成，可手改，改完 `POST /v1/policy/reload`）：
 
 ```json
@@ -149,6 +159,7 @@ queued ─────┼──> running ──┬──> done
   "allowed_capabilities": ["chat", "chat.send", "chat.read"],
   "rules": [
     {"action": "chat.send", "decision": "allow"},
+    {"action": "approval.click", "decision": "deny", "detail_regex": "(?i)删除|转账|delete|transfer"},
     {"action": "approval.click", "decision": "allow"},
     {"action": "file.read", "decision": "allow", "path_prefix": "/work/"},
     {"action": "shell", "decision": "escalate"},
@@ -175,6 +186,8 @@ queued ─────┼──> running ──┬──> done
 | POST | `/v1/tasks/{id}/reject` | 驳回 |
 | POST | `/v1/tasks/{id}/cancel` | 取消并中断生成 |
 | POST | `/v1/tasks/{id}/retry` | 失败/阻塞重试 |
+| POST | `/v1/tasks/approve-all` | 批量裁决：`{"decision":"allow","state":"blocked","limit":50}` |
+| GET | `/v1/stats` | 自动放行/升级/拒绝计数、规则命中分布、被限速拦下次��� |
 | POST | `/v1/accounts/{id}/inject` | 直投一段文本（调试，不入账） |
 | GET | `/v1/policy` | 当前策略 JSON |
 | POST | `/v1/policy/reload` | 重载 `policy.json` |
@@ -236,6 +249,8 @@ python planner.py --goal "..." --out report.json
 | `403 capability-denied` | 信封的 `capability` | 加进 `allowed_capabilities` 或改成 `chat.*` |
 | `400 invalid-signature` | `pmo.key` 是否被重建 | 用 `/v1/key` 重新同步；`selftest` 自检 |
 | 结果为空 | 工人没按协议输出 | 引擎会在「文本变化 + 空闲 + 8 秒」后按纯文本收；提示词里加强协议要求 |
+| 任务卡在 `approval-unresolved` | 弹窗点了 6 次还在 | 页面弹窗类型没被 `PendingRequestDetector` 识别，或 policy 该 deny；用 `/v1/tasks/{id}` 看 `approval` 详情 |
+| 账号一直不接任务 | 失败冷却中 | `GET /v1/health` 的 `cooling_accounts` 给出剩余毫秒；重启引擎或等冷却结束 |
 
 ## 11. 已知边界
 

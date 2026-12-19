@@ -210,6 +210,53 @@ public class OrchestrationPolicyTest
     }
 
     [Fact]
+    public void Evaluate_MatchesDetailRegex_AndReportsRuleIndex()
+    {
+        var policy = new OrchestrationPolicy(new[]
+        {
+            new ApprovalRule("approval.click", "deny", DetailRegex: "删除|delete"),
+            new ApprovalRule("approval.click", "allow"),
+        }, OrchestrationPolicy.DefaultCapabilities());
+
+        var dangerous = policy.Evaluate(new ApprovalRequest("approval.click",
+            Detail: "是否删除数据库？\n- 允许\n- 拒绝"));
+        Assert.Equal(ApprovalDecision.Deny, dangerous.Decision);
+        Assert.Equal(0, dangerous.RuleIndex);
+
+        var routine = policy.Evaluate(new ApprovalRequest("approval.click",
+            Detail: "是否允许访问剪贴板？\n- 允许\n- 拒绝"));
+        Assert.Equal(ApprovalDecision.Allow, routine.Decision);
+        Assert.Equal(1, routine.RuleIndex);
+
+        var unmatched = policy.Evaluate(new ApprovalRequest("shell", Command: "ls"));
+        Assert.Equal(ApprovalDecision.Escalate, unmatched.Decision);
+        Assert.Equal(-1, unmatched.RuleIndex);
+    }
+
+    [Fact]
+    public void DetailRegex_SurvivesPolicyJsonRoundTrip()
+    {
+        var policy = new OrchestrationPolicy(new[]
+        {
+            new ApprovalRule("approval.click", "escalate", DetailRegex: "(?i)转账|transfer"),
+            new ApprovalRule("approval.click", "allow"),
+        }, OrchestrationPolicy.DefaultCapabilities());
+        var dir = Path.Combine(Path.GetTempPath(), "pmo-detail-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "policy.json");
+        try
+        {
+            File.WriteAllText(path, policy.ToJson());
+            var loaded = OrchestrationPolicy.LoadOrDefault(path);
+            Assert.Equal(ApprovalDecision.Escalate,
+                loaded.Decide(new ApprovalRequest("approval.click", Detail: "确认转账 1000 元？")));
+            Assert.Equal(ApprovalDecision.Allow,
+                loaded.Decide(new ApprovalRequest("approval.click", Detail: "确认打开链接？")));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public void PolicyJson_RoundTrips()
     {
         var json = OrchestrationPolicy.CreateDefault().ToJson();
@@ -415,11 +462,13 @@ public class OrchestrationEngineTest
         public string Injected = "";
         public int InjectCalls;
         public bool LoggedIn = true;
+        public bool EnsureFails;
 
         public IReadOnlyList<WorkerAccountInfo> ListAccounts()
             => new[] { new WorkerAccountInfo(1, "worker-1", LoggedIn, true, Busy, "https://muse.ai/chat/a") };
 
-        public Task<bool> EnsureSessionAsync(long accountId, CancellationToken token) => Task.FromResult(true);
+        public Task<bool> EnsureSessionAsync(long accountId, CancellationToken token)
+            => Task.FromResult(!EnsureFails);
 
         public Task<ComposerScript.ComposerSnapshot?> SnapshotAsync(long accountId, CancellationToken token)
             => Task.FromResult<ComposerScript.ComposerSnapshot?>(new ComposerScript.ComposerSnapshot(
@@ -435,7 +484,40 @@ public class OrchestrationEngineTest
 
         public Task<bool> StopAsync(long accountId, CancellationToken token) => Task.FromResult(true);
 
-        public Task<int> ApprovePendingAsync(long accountId, int maxClicks, CancellationToken token) => Task.FromResult(0);
+        public Task<int> ApprovePendingAsync(long accountId, int maxClicks, CancellationToken token)
+        {
+            if (Approval) ApprovalClicks++;
+            return Task.FromResult(Approval ? 1 : 0);
+        }
+
+        public PendingApprovalInfo? Pending { get; set; }
+        public int ApprovalClicks { get; private set; }
+
+        public Task<PendingApprovalInfo?> GetPendingApprovalAsync(long accountId, CancellationToken token)
+            => Task.FromResult(Pending);
+
+        public void ApprovalClicks2() { /* 点击计数由 ApprovePendingAsync 累加 */ }
+    }
+
+    private static TaskEnvelope Sign(string taskId, string intent, byte[] key)
+    {
+        var envelope = new TaskEnvelope
+        {
+            TaskId = taskId,
+            Intent = intent,
+            Capability = new[] { "chat.send" },
+            Budget = new TaskBudget(60, 60000, 40),
+            DeadlineUnixMs = DateTimeOffset.UtcNow.AddMinutes(10).ToUnixTimeMilliseconds(),
+            IdempotencyKey = taskId,
+        };
+        return envelope with { Signature = OrchestrationSigner.Sign(envelope, key) };
+    }
+
+    private static HttpClient AuthedClient(OrchestrationEngine engine)
+    {
+        var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{engine.Port}") };
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", engine.Token);
+        return client;
     }
 
     private static string TempRoot()
@@ -613,6 +695,227 @@ public class OrchestrationEngineTest
                 new StringContent("{\"decision\":\"allow\"}", Encoding.UTF8, "application/json"));
             Assert.Equal(202, (int)approve.StatusCode);
             Assert.Equal(OrchestrationTaskState.Queued, engine.Ledger.Get("t-approval")!.State);
+        }
+        finally
+        {
+            await engine.StopAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Engine_AutoApprovesPendingRequest_AndCountsStats()
+    {
+        var root = TempRoot();
+        var paths = new OrchestrationPaths(root);
+        var hosts = new FakeHosts
+        {
+            Pending = new PendingApprovalInfo("r1", "是否允许访问剪贴板？",
+                new[] { new PendingApprovalOption("o1", "允许"), new PendingApprovalOption("o2", "拒绝") }),
+        };
+        var engine = new OrchestrationEngine(hosts, paths, tickIntervalMs: 50);
+        try
+        {
+            await engine.StartAsync(0);
+            var key = OrchestrationSigner.LoadOrCreateKey(paths.Key);
+            var envelope = Sign("t-auto", "自动放行", key);
+            using var client = AuthedClient(engine);
+            Assert.Equal(202, (int)(await client.PostAsync("/v1/tasks",
+                new StringContent(TaskEnvelopeCodec.Write(envelope), Encoding.UTF8, "application/json"))).StatusCode);
+
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (engine.Ledger.Get("t-auto") is { State: OrchestrationTaskState.Running })
+                {
+                    hosts.Approval = true;
+                    hosts.ApprovalClicks2();
+                }
+                var state = engine.Ledger.Get("t-auto")?.State;
+                if (state is OrchestrationTaskState.Done or OrchestrationTaskState.Failed
+                    or OrchestrationTaskState.Blocked) break;
+                await Task.Delay(80);
+            }
+
+            var stats = engine.Stats.Snapshot();
+            var approval = (Dictionary<string, object?>)stats["approval"]!;
+            Assert.True(Convert.ToInt64(approval["auto_allowed"]) >= 1);
+            Assert.True(Convert.ToInt64(approval["clicks"]) >= 1);
+        }
+        finally
+        {
+            await engine.StopAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Engine_StopsTask_WhenTokenBudgetExceeded()
+    {
+        var root = TempRoot();
+        var paths = new OrchestrationPaths(root);
+        var hosts = new FakeHosts();
+        var engine = new OrchestrationEngine(hosts, paths, tickIntervalMs: 50);
+        try
+        {
+            await engine.StartAsync(0);
+            var key = OrchestrationSigner.LoadOrCreateKey(paths.Key);
+            var envelope = Sign("t-tokens", "超预算", key) with
+            {
+                Budget = new TaskBudget(60, 1000, 40),
+            };
+            var signed = envelope with { Signature = OrchestrationSigner.Sign(envelope, key) };
+            using var client = AuthedClient(engine);
+            Assert.Equal(202, (int)(await client.PostAsync("/v1/tasks",
+                new StringContent(TaskEnvelopeCodec.Write(signed), Encoding.UTF8, "application/json"))).StatusCode);
+
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (engine.Ledger.Get("t-tokens") is { State: OrchestrationTaskState.Running })
+                    hosts.AssistantText = new string('x', 6000); // ≈1500 tokens > 1000
+                if (engine.Ledger.Get("t-tokens")?.State == OrchestrationTaskState.Failed) break;
+                await Task.Delay(80);
+            }
+
+            var record = engine.Ledger.Get("t-tokens");
+            Assert.NotNull(record);
+            Assert.Equal(OrchestrationTaskState.Failed, record!.State);
+            Assert.StartsWith("token-budget", record.Error);
+        }
+        finally
+        {
+            await engine.StopAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Engine_CoolsDownAccount_AfterRepeatedFailures()
+    {
+        var root = TempRoot();
+        var paths = new OrchestrationPaths(root);
+        var hosts = new FakeHosts { EnsureFails = true };
+        var engine = new OrchestrationEngine(hosts, paths, tickIntervalMs: 50);
+        try
+        {
+            await engine.StartAsync(0);
+            var key = OrchestrationSigner.LoadOrCreateKey(paths.Key);
+            using var client = AuthedClient(engine);
+            foreach (var id in new[] { "t-cool-1", "t-cool-2" })
+            {
+                var envelope = Sign(id, "会失败", key);
+                Assert.Equal(202, (int)(await client.PostAsync("/v1/tasks",
+                    new StringContent(TaskEnvelopeCodec.Write(envelope), Encoding.UTF8, "application/json"))).StatusCode);
+                await Task.Delay(200);
+            }
+
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline && engine.Ledger.Get("t-cool-1")?.State != OrchestrationTaskState.Failed)
+                await Task.Delay(80);
+
+            Assert.Equal(OrchestrationTaskState.Failed, engine.Ledger.Get("t-cool-1")!.State);
+            // 失败后账号进入冷却：第二个任务不应立刻被派出（仍排队）
+            await Task.Delay(400);
+            var second = engine.Ledger.Get("t-cool-2");
+            Assert.NotNull(second);
+            Assert.NotEqual(OrchestrationTaskState.Running, second!.State);
+        }
+        finally
+        {
+            await engine.StopAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Engine_BatchApproveAll_RequeuesBlockedTasks()
+    {
+        var root = TempRoot();
+        var paths = new OrchestrationPaths(root);
+        var hosts = new FakeHosts();
+        var policy = new OrchestrationPolicy(new[]
+        {
+            new ApprovalRule("chat.send", "allow"),
+            new ApprovalRule("approval.click", "escalate"),
+        }, OrchestrationPolicy.DefaultCapabilities());
+        var engine = new OrchestrationEngine(hosts, paths, policy, tickIntervalMs: 50);
+        try
+        {
+            await engine.StartAsync(0);
+            var key = OrchestrationSigner.LoadOrCreateKey(paths.Key);
+            using var client = AuthedClient(engine);
+            var envelope = Sign("t-batch", "批量放行", key);
+            await client.PostAsync("/v1/tasks",
+                new StringContent(TaskEnvelopeCodec.Write(envelope), Encoding.UTF8, "application/json"));
+
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (engine.Ledger.Get("t-batch") is { State: OrchestrationTaskState.Running })
+                    hosts.Approval = true;
+                if (engine.Ledger.Get("t-batch")?.State == OrchestrationTaskState.Blocked) break;
+                await Task.Delay(80);
+            }
+            Assert.Equal(OrchestrationTaskState.Blocked, engine.Ledger.Get("t-batch")!.State);
+
+            hosts.Approval = false;
+            var batch = await client.PostAsync("/v1/tasks/approve-all",
+                new StringContent("{\"decision\":\"allow\",\"state\":\"blocked\"}", Encoding.UTF8, "application/json"));
+            Assert.Equal(200, (int)batch.StatusCode);
+            var body = await batch.Content.ReadAsStringAsync();
+            Assert.Contains("\"handled\":1", body);
+            Assert.Equal(OrchestrationTaskState.Queued, engine.Ledger.Get("t-batch")!.State);
+        }
+        finally
+        {
+            await engine.StopAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Engine_BlocksWithApprovalDetail_WhenEscalated()
+    {
+        var root = TempRoot();
+        var paths = new OrchestrationPaths(root);
+        var hosts = new FakeHosts
+        {
+            Pending = new PendingApprovalInfo("r9", "需要人工确认：是否上传文件？",
+                new[] { new PendingApprovalOption("o1", "允许"), new PendingApprovalOption("o2", "拒绝") }),
+        };
+        var policy = new OrchestrationPolicy(new[]
+        {
+            new ApprovalRule("chat.send", "allow"),
+            new ApprovalRule("approval.click", "escalate"),
+        }, OrchestrationPolicy.DefaultCapabilities());
+        var engine = new OrchestrationEngine(hosts, paths, policy, tickIntervalMs: 50);
+        try
+        {
+            await engine.StartAsync(0);
+            var key = OrchestrationSigner.LoadOrCreateKey(paths.Key);
+            using var client = AuthedClient(engine);
+            await client.PostAsync("/v1/tasks",
+                new StringContent(TaskEnvelopeCodec.Write(Sign("t-detail", "详情", key)), Encoding.UTF8, "application/json"));
+
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (engine.Ledger.Get("t-detail") is { State: OrchestrationTaskState.Running })
+                    hosts.Approval = true;
+                if (engine.Ledger.Get("t-detail")?.State == OrchestrationTaskState.Blocked) break;
+                await Task.Delay(80);
+            }
+
+            var record = engine.Ledger.Get("t-detail");
+            Assert.Equal(OrchestrationTaskState.Blocked, record!.State);
+            Assert.Contains("approval-required", record.BlockedReason);
+            Assert.NotNull(record.ApprovalDetail);
+            Assert.Contains("是否上传文件", record.ApprovalDetail!);
+
+            var detailJson = await client.GetStringAsync("/v1/tasks/t-detail");
+            Assert.Contains("\"approval\"", detailJson);
+            Assert.Contains("是否上传文件", detailJson);
         }
         finally
         {

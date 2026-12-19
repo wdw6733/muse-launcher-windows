@@ -1,8 +1,6 @@
-- PMO 编排服务：本机 loopback RPC 单入口派单，多账号自动执行，规则命中直接放行、只有升级项才找本人确认
-- 任务信封（HMAC-SHA256 签名 + 幂等键 + 能力白名单 + 预算/截止时间），跨语言签名口径已与 Python 客户端逐字节对齐
-- 任务账本落盘可回放：进程重启把中断任务放回队列，失败可重试
-- 审批代理三级收敛：页面自动审批助手 + policy.json 规则引擎 + blocked 升级队列
-- 附带 pmo-client（纯标准库 Python CLI）与 planner.py（用任意 OpenAI 兼容大模型做 DAG 规划再派单）
-- 更新改为真增量：Actions 对上一版逐文件 SHA256 差分，只发变化的文件 + 删除清单（实测 261 KB vs 169 MB）
-- 增量包带 base 版本校验，不匹配或安装失败自动回退全量包；覆盖失败仍用 .bak 回滚
-- 全局设置新增「本地安装包」入口，可脱离 GitHub 手工升级
+- 审批代理补完：页面弹窗的「问题 + 选项」进入规则引擎，可用 detail_regex 按内容放行/拒绝/升级
+- 升级项落 approval 详情（问题、选项），支持一次批量裁决 POST /v1/tasks/approve-all
+- 自动点击上限 6 次，超过改判 approval-unresolved 升级，不再死循环点弹窗
+- 预算熔断补完：tokens 按回复长度估算、calls 按快照次数，超限自动中断并标注 token-budget / call-budget
+- 账号节流：60 秒内最多派 6 次，连续失败指数冷却（30s→15min），GET /v1/health 可看 cooling_accounts
+- 新增 GET /v1/stats：自动放行/升级/拒绝计数、规则命中分布、限速拦截次数
