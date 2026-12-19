@@ -191,8 +191,22 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                     continue;
                 }
 
-                var target = PickAccount(accounts, busyAccounts, envelope.To, id => !IsThrottled(id, now));
-                if (target == null) break;
+                var target = PickAccount(accounts, busyAccounts, envelope.To, id => !IsThrottled(id, now),
+                    out var pickReason);
+                if (target == null)
+                {
+                    if (pickReason == "unknown-account")
+                    {
+                        Ledger.Reject(record.TaskId, "unknown-account:" + envelope.To, now);
+                        LogLine($"dispatch reject task={record.TaskId} reason=unknown-account to={envelope.To}");
+                    }
+                    else if (now - lastWaitLogMs >= 15000)
+                    {
+                        lastWaitLogMs = now;
+                        LogLine($"dispatch wait task={record.TaskId} to={envelope.To} reason={pickReason}");
+                    }
+                    continue;
+                }
 
                 if (!Ledger.TryClaim(record.TaskId, target.Id, now, out var claimed) || claimed == null) continue;
                 busyAccounts.Add(target.Id);
@@ -220,7 +234,9 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                 Stats.RecordFailed();
                 return;
             }
+            LogLine($"launch task={taskId} account={target.Id} session=ok");
             var before = await hosts.SnapshotAsync(target.Id, token);
+            if (before == null) LogLine($"launch task={taskId} baseline-snapshot=null");
             var directive = OrchestrationDirective.Compose(record.Envelope);
             var injected = await hosts.InjectAsync(target.Id, directive, token);
             if (injected == null || !injected.Ok)
@@ -306,7 +322,9 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                 if (page == null)
                 {
                     run.Misses++;
-                    if (run.Misses > 10)
+                    if (run.Misses == 1 || run.Misses % 10 == 0)
+                        LogLine($"poll miss task={run.TaskId} account={run.AccountId} misses={run.Misses}");
+                    if (run.Misses > 40)
                     {
                         Ledger.MarkFailed(run.TaskId, "page-unavailable", now);
                         RemoveRun(run);
@@ -347,10 +365,16 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                 }
 
                 // ---- L5 审批代理：把页面弹窗的问题与选项喂给规则引擎再裁决 ----
-                if (page.ApprovalVisible && now - run.LastApprovalAtMs > 3000)
+                // 快照审批判定可能漏检（页面结构变化）：页面不忙时每 10 秒直接查一次待确认请求兜底。
+                var approvalDue = page.ApprovalVisible
+                    || (!page.Busy && now - run.LastPendingCheckMs > 10000);
+                if (approvalDue && now - run.LastApprovalAtMs > 3000)
                 {
-                    run.LastApprovalAtMs = now;
+                    run.LastPendingCheckMs = now;
                     var approvalInfo = await hosts.GetPendingApprovalAsync(run.AccountId, token);
+                    if (approvalInfo != null || page.ApprovalVisible)
+                    {
+                    run.LastApprovalAtMs = now;
                     var detail = approvalInfo?.Detail ?? ("page=" + Clip(page.Title, 120));
                     var verdict = Policy.Evaluate(new ApprovalRequest("approval.click",
                         Account: "acct-" + run.AccountId,
@@ -401,6 +425,7 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                         }
                     }
                     continue;
+                    }
                 }
 
                 // 结果回收：助手选择器在 Muse 页面可能匹配不到（AssistantText 为空），
@@ -432,6 +457,16 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                     if (page.Busy)
                     {
                         run.SawBusy = true;
+                        // 停止按钮常驻导致 Busy 恒真时，文本稳定 180 秒按纯文本收尾，防永远 running。
+                        if (now - run.LastChangeMs >= 180000 && now - run.StartedAtMs > 180000)
+                        {
+                            LogLine($"poll busy-stuck-finish task={run.TaskId} account={run.AccountId}");
+                            Ledger.MarkDone(run.TaskId,
+                                Clip(string.IsNullOrWhiteSpace(page.AssistantText) ? page.Tail : page.AssistantText, 6000), now);
+                            Stats.RecordCompleted();
+                            OnAccountSuccess(run.AccountId);
+                            RemoveRun(run);
+                        }
                         continue;
                     }
                     // 无结构化结果块：文本变化后稳定 8 秒且不忙，按纯文本收尾（防回收卡死）。
@@ -504,12 +539,15 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
         RaiseStateChanged();
     }
 
+    private long lastWaitLogMs;
+
     private static WorkerAccountInfo? PickAccount(IReadOnlyList<WorkerAccountInfo> accounts,
-        HashSet<long> busy, string? preferred, Func<long, bool>? available = null)
+        HashSet<long> busy, string? preferred, Func<long, bool>? available, out string reason)
     {
         bool Usable(WorkerAccountInfo account)
             => account.LoggedIn && !busy.Contains(account.Id) && (available?.Invoke(account.Id) ?? true);
 
+        reason = "";
         if (!string.IsNullOrWhiteSpace(preferred))
         {
             var wanted = preferred.Trim();
@@ -517,13 +555,20 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
             var match = accounts.FirstOrDefault(a =>
                 (byId != null && a.Id == byId)
                 || string.Equals(a.Name, wanted, StringComparison.OrdinalIgnoreCase));
-            if (match != null && Usable(match)) return match;
+            if (match == null) { reason = "unknown-account"; return null; }
+            if (Usable(match)) return match;
+            // 指定账号就等它，绝不静默改派给别的账号（结果会回错窗口）。
+            reason = !match.LoggedIn ? "not-logged-in"
+                : busy.Contains(match.Id) ? "account-busy" : "account-cooldown";
+            return null;
         }
-        return accounts
+        var picked = accounts
             .Where(Usable)
             .OrderByDescending(a => a.SessionAlive)
             .ThenBy(a => a.Id)
             .FirstOrDefault();
+        if (picked == null) reason = "no-usable-account";
+        return picked;
     }
 
     // ===== 账号节流：60 秒窗口 + 失败指数冷却 =====
@@ -657,6 +702,7 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
         public int Misses { get; set; }
         public int InjectAttempts { get; set; }
         public long LastApprovalAtMs { get; set; }
+        public long LastPendingCheckMs { get; set; }
         public long ApproxTokens { get; set; }
         public int LastTextLength { get; set; }
         public int ApprovalClicks { get; set; }
