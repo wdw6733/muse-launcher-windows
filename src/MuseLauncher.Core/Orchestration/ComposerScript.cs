@@ -161,9 +161,13 @@ public static class ComposerScript
 })();
 """;
 
+    // 注意：WebView2 ExecuteScriptAsync 不等待 Promise，async 脚本直接 return 会拿到 "{}"。
+    // 注入结果改存 window.__pmoInjectResult，由宿主轮询 BuildInjectPollScript 取回。
     private const string InjectTemplate = """
 (function () {
-  return (async function () {
+  window.__pmoInjectResult = '';
+  (async function () {
+    try {
     'use strict';
     var core = __CORE__;
     var taskText = __TEXT_JSON__;
@@ -241,14 +245,14 @@ public static class ComposerScript
       try { el.dispatchEvent(new KeyboardEvent('keyup', opts)); } catch (e) {}
     }
     var composer = core.findComposer();
-    if (!composer) return JSON.stringify({ ok: false, reason: 'composer-not-found' });
+    if (!composer) { window.__pmoInjectResult = JSON.stringify({ ok: false, reason: 'composer-not-found' }); return; }
     composer.scrollIntoView({ block: 'nearest' });
     clearComposer(composer);
     await sleep(80);
     writeText(composer, taskText);
     await sleep(150);
     var written = core.text(composer).length;
-    if (written < 8) return JSON.stringify({ ok: false, reason: 'write-failed', written: written });
+    if (written < 8) { window.__pmoInjectResult = JSON.stringify({ ok: false, reason: 'write-failed', written: written }); return; }
     var viaButton = false;
     var btn = findSendButton();
     if (btn) { try { btn.click(); viaButton = true; } catch (e) { viaButton = false; } }
@@ -256,7 +260,7 @@ public static class ComposerScript
     await sleep(900);
     var left = core.text(composer).trim().length;
     var busy = core.hasStopButton();
-    return JSON.stringify({
+    window.__pmoInjectResult = JSON.stringify({
       ok: true,
       reason: '',
       written: written,
@@ -265,7 +269,11 @@ public static class ComposerScript
       busy: busy,
       submitted: left === 0 || busy
     });
+    } catch (e) {
+      window.__pmoInjectResult = JSON.stringify({ ok: false, reason: 'js-error:' + (e && e.message ? e.message : String(e)) });
+    }
   })();
+  return 'started';
 })();
 """;
 
@@ -307,6 +315,10 @@ public static class ComposerScript
             .Replace("__CORE__", core)
             .Replace("__TEXT_JSON__", JsonSerializer.Serialize(taskText ?? "", JavaScriptFriendly));
     }
+
+    /// <summary>轮询注入结果：未完成返回空字符串，完成返回结果 JSON。</summary>
+    public static string BuildInjectPollScript()
+        => "(function () { return window.__pmoInjectResult || ''; })();";
 
     public static string BuildStopScript()
     {
@@ -367,9 +379,16 @@ public static class ComposerScript
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return false;
+            if (!root.TryGetProperty("ok", out _))
+            {
+                result = new InjectResult(false,
+                    "unparsable:" + (json.Length > 120 ? json[..120] : json), false, false, 0, 0);
+                return true;
+            }
+            var reason = ReadString(root, "reason");
             result = new InjectResult(
                 Ok: ReadBool(root, "ok"),
-                Reason: ReadString(root, "reason"),
+                Reason: reason.Length > 0 ? reason : (ReadBool(root, "ok") ? "" : "unknown"),
                 Submitted: ReadBool(root, "submitted"),
                 ViaButton: ReadBool(root, "viaButton"),
                 Written: ReadInt(root, "written"),
