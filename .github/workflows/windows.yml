@@ -40,10 +40,10 @@ jobs:
           TARGET_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           $info = (Get-Item publish/release-win-x64/MuseLauncher.exe).VersionInfo
-          Write-Host "包内 ProductVersion=$($info.ProductVersion) FileVersion=$($info.FileVersion) / csproj=$TARGET_VERSION"
+          Write-Host "包内 ProductVersion=$($info.ProductVersion) FileVersion=$($info.FileVersion) / csproj=${env:TARGET_VERSION}"
           $product = ([string]$info.ProductVersion).Split('+')[0].Trim()
-          if ($product -ne $TARGET_VERSION) {
-            throw "版本不同步：包内自报 $product，csproj 是 $TARGET_VERSION。客户端会永远提示同一个旧版本，先修 csproj 四个字段再发版"
+          if ($product -ne ${env:TARGET_VERSION}) {
+            throw "版本不同步：包内自报 $product，csproj 是 ${env:TARGET_VERSION}。客户端会永远提示同一个旧版本，先修 csproj 四个字段再发版"
           }
 
       - uses: actions/upload-artifact@v4
@@ -64,7 +64,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          $tag = "v$TARGET_VERSION"
+          $tag = "v${env:TARGET_VERSION}"
           $prev = gh release list --limit 20 --exclude-drafts --json tagName --jq '.[] | .tagName' |
                   Where-Object { $_ -ne $tag } | Select-Object -First 1
           if (-not $prev) { Write-Host '没有上一版 release，跳过增量包'; exit 0 }
@@ -78,9 +78,9 @@ jobs:
           Expand-Archive -Path prev/muse-launcher-windows.zip -DestinationPath prev/expanded -Force
 
           $from = $prev.TrimStart('v')
-          $out = "MuseLauncher-win-x64-patch-from-$from-to-$TARGET_VERSION.zip"
+          $out = "MuseLauncher-win-x64-patch-from-${from}-to-${env:TARGET_VERSION}.zip"
           ./scripts/make-patch.ps1 -CurrentDir publish/release-win-x64 `
-            -TargetVersion $TARGET_VERSION -PreviousDir prev/expanded -PreviousVersion $from -OutFile $out
+            -TargetVersion $env:TARGET_VERSION -PreviousDir prev/expanded -PreviousVersion $from -OutFile $out
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -88,7 +88,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          $tag = "v$TARGET_VERSION"
+          $tag = "v${env:TARGET_VERSION}"
           $assets = @((Resolve-Path muse-launcher-windows.zip).Path)
           $patch = Get-ChildItem -Filter 'MuseLauncher-win-x64-patch-from-*.zip' | Select-Object -First 1
           if ($patch) {
