@@ -480,7 +480,7 @@ public class ComposerScriptTest
     [Fact]
     public void Scripts_HaveInvisiblePageFallbacks()
     {
-        // 整链审计：窗口未打开/页面后台时 innerText 为空、rect 为 0，
+        // 整链审计（v1.3.6 一次闭环）：窗口未打开/页面后台时 innerText 为空、rect 为 0，
         // 输入框文本、页面尾部、审批弹窗、停止按钮都必须有不可见兜底。
         var inject = ComposerScript.BuildInjectScript("hi");
         Assert.Contains("textContent", inject);
