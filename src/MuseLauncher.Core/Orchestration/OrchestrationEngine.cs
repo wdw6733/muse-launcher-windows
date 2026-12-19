@@ -238,7 +238,9 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                 var retry = await hosts.InjectAsync(target.Id, directive, token);
                 if (retry == null || !retry.Ok || !retry.Submitted)
                 {
-                    Ledger.MarkFailed(taskId, "inject-not-submitted", NowMs());
+                    Ledger.MarkFailed(taskId,
+                        $"inject-not-submitted written={retry?.Written ?? injected.Written} left={retry?.ComposerLeft ?? injected.ComposerLeft} attempts={retry?.Attempts ?? injected.Attempts}",
+                        NowMs());
                     OnAccountFailure(target.Id);
                     Stats.RecordFailed();
                     return;
@@ -257,7 +259,7 @@ public sealed partial class OrchestrationEngine : IAsyncDisposable
                     InjectAttempts = 1,
                 });
             }
-            LogLine($"dispatch task={taskId} account={target.Id} via={(injected.ViaButton ? "button" : "enter")}");
+            LogLine($"dispatch task={taskId} account={target.Id} via={(injected.SubmitVia.Length > 0 ? injected.SubmitVia : injected.ViaButton ? "button" : "enter")} attempts={injected.Attempts}");
             RaiseStateChanged();
         }
         catch (OperationCanceledException) { throw; }
