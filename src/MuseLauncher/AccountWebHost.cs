@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -198,7 +200,18 @@ public sealed class AccountWebHost : IAsyncDisposable
         core.NewWindowRequested += (_, e) =>
         {
             e.Handled = true;
-            if (disposing || !IsWebUri(e.Uri)) return;
+            if (disposing) return;
+            // 只记 scheme+host，不记完整链接（附件链接带签名参数）
+            Log.I("MuseWebview", $"new window id={AccountId} uri={SafeUriLabel(e.Uri)}");
+            if (e.Uri.StartsWith("blob:", StringComparison.OrdinalIgnoreCase))
+            {
+                // blob 下载：留在本页触发 DownloadStarting 接管落盘
+                core.Navigate(e.Uri);
+                return;
+            }
+            if (!IsWebUri(e.Uri)) return;
+            // 聊天附件下载链接：启动器自己下载落盘+弹提示，丢给系统浏览器会「点了没反应」
+            if (MuseUrlHelper.IsFileDownloadUri(e.Uri)) { _ = DownloadUrlAsync(e.Uri); return; }
             // Muse 与第三方登录页在应用内打开；普通外部链接用系统默认浏览器打开，避免离开对话回不来
             if (MuseUrlHelper.IsInAppAuthHost(e.Uri)) core.Navigate(e.Uri);
             else App.TryOpenUrl(e.Uri);
@@ -207,6 +220,15 @@ public sealed class AccountWebHost : IAsyncDisposable
         {
             if (disposing) { e.Cancel = true; return; }
             if (!MuseUrlHelper.IsAllowedNavigationUri(e.Uri)) { e.Cancel = true; return; }
+            // 主框架跳附件下载链接时拦截下载，避免离开对话页 / 点了没反应
+            if (HasNavigated && MuseUrlHelper.IsFileDownloadUri(e.Uri)
+                && !MuseUrlHelper.IsMusePage(e.Uri))
+            {
+                e.Cancel = true;
+                Log.I("MuseWebview", $"nav download id={AccountId} uri={SafeUriLabel(e.Uri)}");
+                _ = DownloadUrlAsync(e.Uri);
+                return;
+            }
             HasNavigated = true;
             IsNavigating = true;
             Errored = false;
@@ -336,6 +358,63 @@ public sealed class AccountWebHost : IAsyncDisposable
             }
         };
         core.Settings.AreDefaultContextMenusEnabled = true;
+    }
+
+    private static string SafeUriLabel(string uri)
+        => Uri.TryCreate(uri, UriKind.Absolute, out var u) ? u.Scheme + "://" + u.Host : "(invalid)";
+
+    private string UniqueDownloadPath(string fileName)
+    {
+        var dir = Core.Profile.DefaultDownloadFolderPath;
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        Directory.CreateDirectory(dir);
+        var name = Path.GetFileName(fileName);
+        if (string.IsNullOrWhiteSpace(name)) name = "download";
+        foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var ext = Path.GetExtension(name);
+        var target = Path.Combine(dir, name);
+        for (var i = 1; File.Exists(target); i++)
+            target = Path.Combine(dir, $"{stem} ({i}){ext}");
+        return target;
+    }
+
+    /// <summary>用当前账号的 Cookie 直接下载附件链接落盘，完成后走 DownloadFinished 弹提示。</summary>
+    private async Task DownloadUrlAsync(string url)
+    {
+        Interlocked.Increment(ref activeDownloads);
+        var target = "";
+        try
+        {
+            var cookies = new CookieContainer();
+            foreach (var c in await Core.CookieManager.GetCookiesAsync(url))
+            {
+                try { cookies.Add(new Cookie(c.Name, c.Value, c.Path, c.Domain)); }
+                catch { /* 单个 Cookie 域不匹配不影响下载 */ }
+            }
+            using var handler = new HttpClientHandler { CookieContainer = cookies, UseCookies = true };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            resp.EnsureSuccessStatusCode();
+            var fileName = resp.Content.Headers.ContentDisposition?.FileNameStar
+                ?? resp.Content.Headers.ContentDisposition?.FileName?.Trim('"')
+                ?? Uri.UnescapeDataString(Path.GetFileName(new Uri(url).AbsolutePath));
+            target = UniqueDownloadPath(fileName);
+            await using (var fs = File.Create(target))
+                await resp.Content.CopyToAsync(fs);
+            Log.I("MuseWebview", $"download done id={AccountId} file={Path.GetFileName(target)} via=http");
+            DownloadFinished?.Invoke(this, true, target);
+        }
+        catch (Exception ex)
+        {
+            Log.I("MuseWebview", $"download failed id={AccountId} via=http type={ex.GetType().Name}");
+            DownloadFinished?.Invoke(this, false, target);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref activeDownloads);
+        }
     }
 
     private void ReportFailure()
