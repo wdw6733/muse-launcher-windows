@@ -1222,6 +1222,7 @@ public partial class MainWindow : Window
             host.RendererFailed += OnRendererFailed;
             host.CurrentUrlChanged += OnCurrentUrlChanged;
             host.TaskEventReceived += OnTaskEventReceived;
+            host.DownloadFinished += OnDownloadFinished;
             return host;
         }
         catch
@@ -2486,6 +2487,12 @@ public partial class MainWindow : Window
         else if (ActualWidth >= 1120)
             drawerAutoCollapsed = false;
         UpdateSidebarLayout();
+    }
+
+    private void OnDownloadFinished(AccountWebHost host, bool ok, string path)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+            Toast(ok ? $"下载完成：{path}" : $"下载失败：{System.IO.Path.GetFileName(path)}")));
     }
 
     private void Toast(string message)
