@@ -9,6 +9,10 @@ on:
     paths: ['src/**', 'tests/**', 'scripts/**', 'MuseLauncher.sln', '.github/workflows/windows.yml']
   workflow_dispatch:
 
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
@@ -65,8 +69,10 @@ jobs:
           TARGET_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           $tag = "v${env:TARGET_VERSION}"
+          $target = [version]$env:TARGET_VERSION
           $prev = gh release list --limit 20 --exclude-drafts --json tagName --jq '.[] | .tagName' |
-                  Where-Object { $_ -ne $tag } | Select-Object -First 1
+                  Where-Object { $_ -match '^v[0-9.]+$' -and [version]$_.TrimStart('v') -lt $target } |
+                  Sort-Object { [version]$_.TrimStart('v') } -Descending | Select-Object -First 1
           if (-not $prev) { Write-Host '没有上一版 release，跳过增量包'; exit 0 }
           Write-Host "上一版：$prev"
 
