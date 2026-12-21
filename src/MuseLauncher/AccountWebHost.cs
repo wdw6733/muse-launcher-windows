@@ -284,6 +284,30 @@ public sealed class AccountWebHost : IAsyncDisposable
         core.DownloadStarting += (_, e) =>
         {
             if (disposing || e.DownloadOperation == null) return;
+            // 接管下载落盘：不依赖 WebView2 默认下载 UI（同名/第二个文件时
+            // 默认对话框可能不出现导致下不了）。同名自动加 (1)(2) 后缀。
+            try
+            {
+                var dir = core.Profile.DefaultDownloadFolderPath;
+                if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                    dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                Directory.CreateDirectory(dir);
+                var name = Path.GetFileName(e.ResultFilePath);
+                if (string.IsNullOrWhiteSpace(name)) name = "download";
+                foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+                var stem = Path.GetFileNameWithoutExtension(name);
+                var ext = Path.GetExtension(name);
+                var target = Path.Combine(dir, name);
+                for (var i = 1; File.Exists(target); i++)
+                    target = Path.Combine(dir, $"{stem} ({i}){ext}");
+                e.ResultFilePath = target;
+                e.Handled = true;
+                Log.I("MuseWebview", $"download id={AccountId} file={Path.GetFileName(target)}");
+            }
+            catch (Exception ex)
+            {
+                Log.I("MuseWebview", $"download handle failed id={AccountId} type={ex.GetType().Name}");
+            }
             Interlocked.Increment(ref activeDownloads);
             var op = e.DownloadOperation;
             void OnStateChanged(object? s, object args)
