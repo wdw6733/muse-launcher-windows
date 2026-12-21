@@ -51,6 +51,34 @@ public static class MuseUrlHelper
             || IsHostOrSubdomain(host, "ecto1usercontent.com");
     }
 
+    private static readonly string[] DownloadExtensions =
+    {
+        ".zip", ".rar", ".7z", ".tar", ".gz", ".exe", ".msi", ".apk", ".dmg", ".deb",
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".txt", ".md",
+        ".json", ".py", ".js", ".ts", ".html", ".xml", ".yaml", ".yml", ".mp3", ".mp4",
+        ".wav", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".stl", ".bin",
+    };
+
+    /// <summary>
+    /// 是否是聊天附件的文件下载链接：Muse 用户内容 CDN，或路径带常见文件扩展名。
+    /// 这类链接若按普通外链丢给系统浏览器，用户在启动器里点了会「完全没反应」，
+    /// 必须由启动器自己下载落盘并弹完成提示。
+    /// </summary>
+    public static bool IsFileDownloadUri(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme is not ("http" or "https")) return false;
+        var host = uri.Host.TrimEnd('.').ToLowerInvariant();
+        if (IsHostOrSubdomain(host, "metaaiusercontent.com")
+            || IsHostOrSubdomain(host, "ecto1usercontent.com"))
+            return true;
+        var path = Uri.UnescapeDataString(uri.AbsolutePath).ToLowerInvariant();
+        foreach (var ext in DownloadExtensions)
+            if (path.EndsWith(ext, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
     /// <summary>WebView2 导航允许的协议（放行 http/https/about/blob/data/javascript，兼容空间与预览）。</summary>
     public static bool IsAllowedNavigationUri(string? url)
     {
