@@ -66,6 +66,7 @@ public sealed class AccountWebHost : IAsyncDisposable
     public event Action<AccountWebHost>? RendererFailed;
     public event Action<AccountWebHost, string>? CurrentUrlChanged;
     public event Action<AccountWebHost, string>? TaskEventReceived;
+    public event Action<AccountWebHost, bool, string>? DownloadFinished;
 
     internal AccountWebHost(long accountId, string profileDirectory, WebView2 control)
     {
@@ -316,6 +317,9 @@ public sealed class AccountWebHost : IAsyncDisposable
                 {
                     op.StateChanged -= OnStateChanged;
                     Interlocked.Decrement(ref activeDownloads);
+                    var ok = op.State == CoreWebView2DownloadState.Completed;
+                    Log.I("MuseWebview", $"download {(ok ? "done" : "failed")} id={AccountId} file={Path.GetFileName(op.ResultFilePath)} state={op.State}");
+                    DownloadFinished?.Invoke(this, ok, op.ResultFilePath ?? "");
                 }
             }
             op.StateChanged += OnStateChanged;
