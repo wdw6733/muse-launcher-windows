@@ -345,6 +345,8 @@ public sealed class AccountWebHost : IAsyncDisposable
                 }
             }
             op.StateChanged += OnStateChanged;
+            // 小文件可能在订阅前已完成，补查一次避免计数泄漏/无提示
+            if (op.State != CoreWebView2DownloadState.InProgress) OnStateChanged(op, EventArgs.Empty);
         };
         core.ProcessFailed += (_, e) =>
         {
@@ -393,15 +395,37 @@ public sealed class AccountWebHost : IAsyncDisposable
                 try { cookies.Add(new Cookie(c.Name, c.Value, c.Path, c.Domain)); }
                 catch { /* 单个 Cookie 域不匹配不影响下载 */ }
             }
-            using var handler = new HttpClientHandler { CookieContainer = cookies, UseCookies = true };
+            // 必须走与页面相同的账号代理：直连附件 CDN 在国内常被墙/重置，
+            // 表现为第一个偶尔能下、后面的点了没反应。代理桥只绑本机回环。
+            var handler = new HttpClientHandler { CookieContainer = cookies, UseCookies = true };
+            if (proxyBridge != null)
+            {
+                handler.UseProxy = true;
+                handler.Proxy = new WebProxy(proxyBridge.Address)
+                {
+                    Credentials = new NetworkCredential(proxyBridge.Username, proxyBridge.Password),
+                };
+            }
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            if (!resp.IsSuccessStatusCode)
+                Log.I("MuseWebview", $"download http {(int)resp.StatusCode} id={AccountId}");
             resp.EnsureSuccessStatusCode();
             var fileName = resp.Content.Headers.ContentDisposition?.FileNameStar
                 ?? resp.Content.Headers.ContentDisposition?.FileName?.Trim('"')
                 ?? Uri.UnescapeDataString(Path.GetFileName(new Uri(url).AbsolutePath));
-            target = UniqueDownloadPath(fileName);
-            await using (var fs = File.Create(target))
+            // CreateNew 原子占名：连续下载同名附件时自动 (1)(2)，不互相覆盖
+            FileStream? fs = null;
+            for (var i = 0; fs == null; i++)
+            {
+                target = UniqueDownloadPath(i == 0 ? fileName
+                    : $"{Path.GetFileNameWithoutExtension(fileName)} ({i}){Path.GetExtension(fileName)}");
+                try { fs = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
+                catch (IOException) when (i < 99) { /* 名字被并发下载占了，换下一个 */ }
+            }
+            await using (fs)
                 await resp.Content.CopyToAsync(fs);
             Log.I("MuseWebview", $"download done id={AccountId} file={Path.GetFileName(target)} via=http");
             DownloadFinished?.Invoke(this, true, target);
