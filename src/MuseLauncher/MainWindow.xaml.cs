@@ -2328,6 +2328,10 @@ public partial class MainWindow : Window
         config.Click += (_, _) => _ = OpenConfigAsync(account.Id);
         menu.Items.Add(config);
 
+        var copyCk = new MenuItem { Header = Strings.CdCopyCk };
+        copyCk.Click += (_, _) => _ = CopyCkAsync(account);
+        menu.Items.Add(copyCk);
+
         var rename = new MenuItem { Header = Strings.CdRename };
         rename.Click += (_, _) =>
         {
@@ -2360,6 +2364,35 @@ public partial class MainWindow : Window
         };
         menu.Items.Add(delete);
         return menu;
+    }
+
+    private async Task CopyCkAsync(Account account)
+    {
+        if (!sessions.Snapshot().TryGetValue(account.Id, out var host) || host.IsDisposed)
+        {
+            Toast(string.Format(Strings.ToastCkNeedOpenFmt, account.Name));
+            return;
+        }
+        try
+        {
+            var cookies = await host.Core.CookieManager.GetCookiesAsync("https://muse.ai/")
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            var museCookies = cookies
+                .Where(cookie => (cookie.Domain ?? "").EndsWith("muse.ai", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (!museCookies.Any(cookie => cookie.Name == AccountWebHost.AuthCookieName))
+            {
+                Toast(string.Format(Strings.ToastCkNotLoggedInFmt, account.Name));
+                return;
+            }
+            Clipboard.SetText(string.Join("; ", museCookies.Select(cookie => cookie.Name + "=" + cookie.Value)));
+            Toast(string.Format(Strings.ToastCkCopiedFmt, account.Name));
+        }
+        catch (Exception ex)
+        {
+            Log.I("CopyCk", "failed: " + ex.GetType().Name);
+            Toast(Strings.ToastCkFailed);
+        }
     }
 
     private static bool IsButtonSource(DependencyObject? source)
