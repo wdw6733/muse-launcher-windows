@@ -106,6 +106,11 @@ public static class Strings
     public static string ContextDeleteFmt => T(nameof(ContextDeleteFmt));
     public static string ConfirmDeleteTitle => T(nameof(ConfirmDeleteTitle));
     public static string CdConfig => T(nameof(CdConfig));
+    public static string CdCopyCk => T(nameof(CdCopyCk));
+    public static string ToastCkCopiedFmt => T(nameof(ToastCkCopiedFmt));
+    public static string ToastCkNeedOpenFmt => T(nameof(ToastCkNeedOpenFmt));
+    public static string ToastCkNotLoggedInFmt => T(nameof(ToastCkNotLoggedInFmt));
+    public static string ToastCkFailed => T(nameof(ToastCkFailed));
     public static string CdMoreActions => T(nameof(CdMoreActions));
     public static string SearchHint => T(nameof(SearchHint));
     public static string SearchEmpty => T(nameof(SearchEmpty));
@@ -535,6 +540,11 @@ public static class Strings
         [nameof(ContextDeleteFmt)] = "删除「{0}」",
         [nameof(ConfirmDeleteTitle)] = "确认删除账号",
         [nameof(CdConfig)] = "账号配置",
+        [nameof(CdCopyCk)] = "复制 CK",
+        [nameof(ToastCkCopiedFmt)] = "「{0}」CK 已复制，可粘贴到 muse2api",
+        [nameof(ToastCkNeedOpenFmt)] = "先打开「{0}」账号窗口，再复制 CK",
+        [nameof(ToastCkNotLoggedInFmt)] = "「{0}」未登录，没有可复制的 CK",
+        [nameof(ToastCkFailed)] = "复制 CK 失败，请重试",
         [nameof(CdMoreActions)] = "更多操作",
         [nameof(SearchHint)] = "搜索名称或标签",
         [nameof(SearchEmpty)] = "没有匹配的账号",
@@ -957,6 +967,11 @@ public static class Strings
         [nameof(ContextDeleteFmt)] = "Delete \"{0}\"",
         [nameof(ConfirmDeleteTitle)] = "Confirm Delete Account",
         [nameof(CdConfig)] = "Account Settings",
+        [nameof(CdCopyCk)] = "Copy CK",
+        [nameof(ToastCkCopiedFmt)] = "\"{0}\" CK copied, paste it into muse2api",
+        [nameof(ToastCkNeedOpenFmt)] = "Open the \"{0}\" account window first, then copy CK",
+        [nameof(ToastCkNotLoggedInFmt)] = "\"{0}\" is not logged in, no CK to copy",
+        [nameof(ToastCkFailed)] = "Failed to copy CK, please retry",
         [nameof(CdMoreActions)] = "More actions",
         [nameof(SearchHint)] = "Search name or tag",
         [nameof(SearchEmpty)] = "No matching accounts",
